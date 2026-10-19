@@ -133,6 +133,10 @@ kexec(char *path, char **argv)
   uvmclear(pagetable, stack_lo);
   sp = sz;
   stackbase = sp - USERSTACK * PGSIZE;
+#if RANDOMIZE_VA_SPACE
+  // New address space: don't use parent's heapbase during copyout/vmfault.
+  p->heapbase = stack_lo;
+#endif
 
   // Copy argument strings into new stack, remember their
   // addresses in ustack[].
@@ -286,7 +290,8 @@ reloc_data(struct inode *ip, struct elfhdr *elf, pagetable_t pagetable,
     if (pa0 == 0)
       continue;
     uint64 *p = (uint64 *)(pa0 + (a - PGROUNDDOWN(a)));
-    uint64 v = *p;
+    uint64 v;
+    memmove(&v, p, sizeof(v));
     int fix = 0;
 
     if (v != 0) {
@@ -298,13 +303,17 @@ reloc_data(struct inode *ip, struct elfhdr *elf, pagetable_t pagetable,
       // function pointer 0 with a string in .data (e.g. usertests tables)
       uint64 pa1 = walkaddr(pagetable, a + 8);
       if (pa1) {
-        uint64 s = *(uint64 *)(pa1 + ((a + 8) - PGROUNDDOWN(a + 8)));
+        uint64 *sp = (uint64 *)(pa1 + ((a + 8) - PGROUNDDOWN(a + 8)));
+        uint64 s;
+        memmove(&s, sp, sizeof(s));
         if (rodata_hi > rodata_lo && in_range(s, rodata_lo, rodata_hi))
           fix = 1;
       }
     }
 
-    if (fix)
-      *p = v + load_bias;
+    if (fix) {
+      v += load_bias;
+      memmove(p, &v, sizeof(v));
+    }
   }
 }
