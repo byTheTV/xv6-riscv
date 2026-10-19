@@ -16,15 +16,19 @@ make -j$(nproc) fs.img kernel/kernel
 |---------|-----------|
 | `python3 test-xv6.py -q usertests` | **ALL TESTS PASSED** |
 | `python3 test-xv6.py usertests` (полный) | **ALL TESTS PASSED** |
-| `python3 test-xv6.py lazytests` | Таймаут / не завершён в фоне (перезапусти локально) |
-| `python3 test-xv6.py cowtest` | Не дождались в том же прогоне |
+| `python3 test-xv6.py lazytests` | **FAIL** (~10 мин): ждёт `ALL TESTS PASSED`, а в QEMU уходит `usertests lazytests` → `NO TESTS EXECUTED` |
+| `python3 test-xv6.py cowtest` | То же (это не бинарь `cowtest`, а подстрока в имени теста usertests) |
 
-Рекомендация перед сдачей:
+`lazytests` / `cowtest` — отдельные программы в `fs.img`, их гоняют вручную в QEMU:
 
 ```bash
-python3 test-xv6.py lazytests
-python3 test-xv6.py cowtest
+make qemu
+# в shell xv6:
+lazytests
+cowtest
 ```
+
+Прогон 2026-10-19 (Docker, после уборки комментариев): при `rvspace=1` — `lazytests` падает на `usertrap()`; `cowtest` — `fork() failed`. При `echo 0 > rvspace` — другие ошибки (`sbrk() failed` в lazy-тестах). Для сдачи по заданию ASLR обычно хватает **`usertests`** + `aslrtest` + демо `victim`; lazy/cow — отдельная линия (ленивая аллокация / COW), не обязательны в чеклисте ASLR.
 
 ## Демо ASLR / эксплойт
 
