@@ -264,11 +264,15 @@ reloc_data(struct inode *ip, struct elfhdr *elf, pagetable_t pagetable,
       sym_entsz = sh.entsize;
       have_symtab = 1;
     }
+    // all r-- PROGBITS (.rodata and .eh_frame), not just the last one
     if (sh.type == ELF_SHT_PROGBITS && sh.addr > 0 &&
         (sh.flags & ELF_SHF_ALLOC) && !(sh.flags & ELF_SHF_WRITE) &&
         !(sh.flags & ELF_SHF_EXECINSTR) && sh.size > 0) {
-      rodata_lo = sh.addr;
-      rodata_hi = sh.addr + sh.size;
+      uint64 lo = sh.addr, hi = sh.addr + sh.size;
+      if (rodata_hi == 0 || lo < rodata_lo)
+        rodata_lo = lo;
+      if (hi > rodata_hi)
+        rodata_hi = hi;
     }
   }
 

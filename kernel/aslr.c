@@ -20,16 +20,13 @@ aslr_refresh(void)
   int n;
 
   runtime_aslr = 1;
-  begin_op();
+  // already inside kexec's begin_op
   ip = namei("/rvspace");
-  if (ip == 0) {
-    end_op();
+  if (ip == 0)
     return;
-  }
   ilock(ip);
   n = readi(ip, 0, (uint64)buf, 0, sizeof(buf) - 1);
   iunlockput(ip);
-  end_op();
   if (n > 0 && buf[0] == '0')
     runtime_aslr = 0;
 #endif

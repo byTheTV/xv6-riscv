@@ -195,7 +195,7 @@ def test_crash():
     test_dorphan()
 
 def test_usertests(test=""):
-    timeout = 1200
+    timeout = 600
     opt = ""
     if args.q:
         opt = " -q"
