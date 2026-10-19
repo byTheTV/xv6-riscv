@@ -30,6 +30,7 @@
 #define FCR             2        // FIFO control register
 #define FCR_FIFO_ENABLE (1 << 0)
 #define FCR_FIFO_CLEAR  (3 << 1) // clear the content of the two FIFOs
+#define FCR_TX_RESET    (1 << 2) // clear TX FIFO only
 #define ISR             2        // interrupt status register
 #define LCR             3        // line control register
 #define LCR_EIGHT_BITS  (3 << 0)
@@ -64,8 +65,8 @@ uartinit(void)
   // and set word length to 8 bits, no parity.
   WriteReg(LCR, LCR_EIGHT_BITS);
 
-  // reset and enable FIFOs.
-  WriteReg(FCR, FCR_FIFO_ENABLE | FCR_FIFO_CLEAR);
+  // Enable FIFOs, but keep RX: early typeahead (test-xv6.py) must survive.
+  WriteReg(FCR, FCR_FIFO_ENABLE | FCR_TX_RESET);
 
   // enable transmit and receive interrupts.
   WriteReg(IER, IER_TX_ENABLE | IER_RX_ENABLE);
