@@ -8,6 +8,8 @@
 #include "elf.h"
 
 static int loadseg(pde_t *, uint64, struct inode *, uint, uint);
+static void reloc_data(struct inode *, struct elfhdr *, pagetable_t, uint64,
+                       uint64, uint64, uint64);
 
 // map ELF permissions to PTE permission bits.
 int
@@ -56,6 +58,16 @@ kexec(char *path, char **argv)
   if ((pagetable = proc_pagetable(p)) == 0)
     goto bad;
 
+  uint64 load_bias = 0;
+#if RANDOMIZE_VA_SPACE
+  acquire(&tickslock);
+  rand_init(ticks ^ ((unsigned long)p->pid << 16) ^ 0x9e3779b97f4a7c15UL);
+  release(&tickslock);
+  load_bias = rand_below(ASLR_LOAD_BIAS_MAX_PAGES) * PGSIZE;
+#endif
+
+  uint64 img_hi = 0;
+
   // Load program into memory.
   for (i = 0, off = elf.phoff; i < elf.phnum; i++, off += sizeof(ph)) {
     if (readi(ip, 0, (uint64)&ph, off, sizeof(ph)) != sizeof(ph))
@@ -64,17 +76,32 @@ kexec(char *path, char **argv)
       continue;
     if (ph.memsz < ph.filesz)
       goto bad;
-    if (ph.vaddr + ph.memsz < ph.vaddr)
+    uint64 va = ph.vaddr + load_bias;
+    if (va + ph.memsz < va)
       goto bad;
     if (ph.vaddr % PGSIZE != 0)
       goto bad;
+    if (ph.vaddr + ph.memsz > img_hi)
+      img_hi = ph.vaddr + ph.memsz;
     uint64 sz1;
+#if RANDOMIZE_VA_SPACE
+    if ((sz1 = uvmalloc(pagetable, PGROUNDUP(va), va + ph.memsz,
+                        flags2perm(ph.flags))) == 0)
+      goto bad;
+    if (sz1 > sz)
+      sz = sz1;
+#else
     if ((sz1 = uvmalloc(pagetable, sz, ph.vaddr + ph.memsz,
                         flags2perm(ph.flags))) == 0)
       goto bad;
     sz = sz1;
-    if (loadseg(pagetable, ph.vaddr, ip, ph.off, ph.filesz) < 0)
+#endif
+    if (loadseg(pagetable, va, ip, ph.off, ph.filesz) < 0)
       goto bad;
+#if RANDOMIZE_VA_SPACE
+    if (load_bias != 0 && (ph.flags & ELF_PROG_FLAG_WRITE))
+      reloc_data(ip, &elf, pagetable, va, ph.filesz, load_bias, img_hi);
+#endif
   }
   iunlockput(ip);
   end_op();
@@ -83,16 +110,22 @@ kexec(char *path, char **argv)
   p = myproc();
   uint64 oldsz = p->sz;
 
-  // Allocate some pages at the next page boundary.
-  // Make the first inaccessible as a stack guard.
-  // Use the rest as the user stack.
+  // Allocate stack pages (optionally separated from the program by a gap).
   sz = PGROUNDUP(sz);
   uint64 sz1;
-  if ((sz1 = uvmalloc(pagetable, sz, sz + (USERSTACK + 1) * PGSIZE, PTE_W)) ==
-      0)
+  uint64 stack_lo;
+#if RANDOMIZE_VA_SPACE
+  stack_lo = sz + rand_below(ASLR_STACK_GAP_MAX_PAGES) * PGSIZE;
+  if (stack_lo + (USERSTACK + 1) * PGSIZE > TRAPFRAME)
+    goto bad;
+#else
+  stack_lo = sz;
+#endif
+  if ((sz1 = uvmalloc(pagetable, stack_lo, stack_lo + (USERSTACK + 1) * PGSIZE,
+                      PTE_W)) == 0)
     goto bad;
   sz = sz1;
-  uvmclear(pagetable, sz - (USERSTACK + 1) * PGSIZE);
+  uvmclear(pagetable, stack_lo);
   sp = sz;
   stackbase = sp - USERSTACK * PGSIZE;
 
@@ -133,7 +166,8 @@ kexec(char *path, char **argv)
   oldpagetable = p->pagetable;
   p->pagetable = pagetable;
   p->sz = sz;
-  p->trapframe->epc = elf.entry; // initial program counter = ulib.c:start()
+  p->heapbase = sz;
+  p->trapframe->epc = elf.entry + load_bias;
   p->trapframe->sp = sp;         // initial stack pointer
   proc_freepagetable(oldpagetable, oldsz);
 
@@ -173,4 +207,92 @@ loadseg(pagetable_t pagetable, uint64 va, struct inode *ip, uint offset,
   }
 
   return 0;
+}
+
+#define MAX_RELOC_FUNCS 512
+
+static uint64 reloc_funcs[MAX_RELOC_FUNCS];
+
+static int
+is_func_addr(uint64 v, uint64 *funcs, int nfunc)
+{
+  for (int i = 0; i < nfunc; i++) {
+    if (funcs[i] == v)
+      return 1;
+  }
+  return 0;
+}
+
+static int
+in_range(uint64 v, uint64 lo, uint64 hi)
+{
+  return v >= lo && v < hi;
+}
+
+// Fix absolute pointers in writable segments after load_bias.
+static void
+reloc_data(struct inode *ip, struct elfhdr *elf, pagetable_t pagetable,
+           uint64 va, uint64 filesz, uint64 load_bias, uint64 img_hi)
+{
+  struct elfshdr sh;
+  int nfunc = 0;
+  uint64 rodata_lo = 0, rodata_hi = 0;
+  uint64 sym_off = 0, sym_sz = 0, sym_entsz = 0;
+  int have_symtab = 0;
+
+  for (int i = 0; i < elf->shnum; i++) {
+    if (readi(ip, 0, (uint64)&sh, elf->shoff + i * sizeof(sh), sizeof(sh)) !=
+        sizeof(sh))
+      return;
+    if (sh.type == ELF_SHT_SYMTAB) {
+      sym_off = sh.offset;
+      sym_sz = sh.size;
+      sym_entsz = sh.entsize;
+      have_symtab = 1;
+    }
+    // Allocated read-only PROGBITS (typically .rodata).
+    if (sh.type == 1 && sh.addr > 0 && (sh.flags & 0x2) && !(sh.flags & 0x1) &&
+        !(sh.flags & 0x4) && sh.size > 0) {
+      rodata_lo = sh.addr;
+      rodata_hi = sh.addr + sh.size;
+    }
+  }
+
+  if (have_symtab && sym_entsz == sizeof(struct elfsym)) {
+    for (uint64 off = 0; off + sizeof(struct elfsym) <= sym_sz;
+         off += sizeof(struct elfsym)) {
+      struct elfsym sym;
+      if (readi(ip, 0, (uint64)&sym, sym_off + off, sizeof(sym)) != sizeof(sym))
+        break;
+      if (ELF_STT_FUNC_MASK(sym.st_info) == ELF_STT_FUNC && nfunc < MAX_RELOC_FUNCS)
+        reloc_funcs[nfunc++] = sym.st_value;
+    }
+  }
+
+  uint64 end = va + filesz;
+  for (uint64 a = va; a + sizeof(uint64) <= end; a += sizeof(uint64)) {
+    uint64 pa0 = walkaddr(pagetable, a);
+    if (pa0 == 0)
+      continue;
+    uint64 *p = (uint64 *)(pa0 + (a - PGROUNDDOWN(a)));
+    uint64 v = *p;
+    int fix = 0;
+
+    if (v != 0) {
+      if (is_func_addr(v, reloc_funcs, nfunc))
+        fix = 1;
+      else if (rodata_hi > rodata_lo && in_range(v, rodata_lo, rodata_hi))
+        fix = 1;
+    } else if (a + 16 <= end) {
+      uint64 pa1 = walkaddr(pagetable, a + 8);
+      if (pa1) {
+        uint64 s = *(uint64 *)(pa1 + ((a + 8) - PGROUNDDOWN(a + 8)));
+        if (rodata_hi > rodata_lo && in_range(s, rodata_lo, rodata_hi))
+          fix = 1;
+      }
+    }
+
+    if (fix)
+      *p = v + load_bias;
+  }
 }

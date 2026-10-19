@@ -40,3 +40,30 @@ struct proghdr {
 #define ELF_PROG_FLAG_EXEC  1
 #define ELF_PROG_FLAG_WRITE 2
 #define ELF_PROG_FLAG_READ  4
+
+// Section header (64-bit ELF).
+struct elfshdr {
+  uint32 name;
+  uint32 type;
+  uint64 flags;
+  uint64 addr;
+  uint64 offset;
+  uint64 size;
+  uint32 link;
+  uint32 info;
+  uint64 addralign;
+  uint64 entsize;
+};
+
+struct elfsym {
+  uint32 st_name;
+  uchar st_info;
+  uchar st_other;
+  ushort st_shndx;
+  uint64 st_value;
+  uint64 st_size;
+};
+
+#define ELF_SHT_SYMTAB 2
+#define ELF_STT_FUNC   2
+#define ELF_STT_FUNC_MASK(x) ((x) & 0xf)

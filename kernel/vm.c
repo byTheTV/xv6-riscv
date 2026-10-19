@@ -459,8 +459,11 @@ uint64
 vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read)
 {
   uint64 mem;
+  struct proc *p = myproc();
 
   if (va >= psz)
+    return 0;
+  if (p && va < p->heapbase)
     return 0;
   va = PGROUNDDOWN(va);
   if (ismapped(pagetable, va)) {
