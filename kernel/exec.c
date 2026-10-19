@@ -178,7 +178,7 @@ kexec(char *path, char **argv)
   p->sz = sz;
   p->heapbase = sz;
   p->trapframe->epc = elf.entry + load_bias;
-  p->trapframe->sp = sp;         // initial stack pointer
+  p->trapframe->sp = sp; // initial stack pointer
   proc_freepagetable(oldpagetable, oldsz);
 
   return argc; // this ends up in a0, the first argument to main(argc, argv)
@@ -260,9 +260,9 @@ reloc_data(struct inode *ip, struct elfhdr *elf, pagetable_t pagetable,
       sym_entsz = sh.entsize;
       have_symtab = 1;
     }
-    if (sh.type == ELF_SHT_PROGBITS && sh.addr > 0 && (sh.flags & ELF_SHF_ALLOC) &&
-        !(sh.flags & ELF_SHF_WRITE) && !(sh.flags & ELF_SHF_EXECINSTR) &&
-        sh.size > 0) {
+    if (sh.type == ELF_SHT_PROGBITS && sh.addr > 0 &&
+        (sh.flags & ELF_SHF_ALLOC) && !(sh.flags & ELF_SHF_WRITE) &&
+        !(sh.flags & ELF_SHF_EXECINSTR) && sh.size > 0) {
       rodata_lo = sh.addr;
       rodata_hi = sh.addr + sh.size;
     }
@@ -274,7 +274,8 @@ reloc_data(struct inode *ip, struct elfhdr *elf, pagetable_t pagetable,
       struct elfsym sym;
       if (readi(ip, 0, (uint64)&sym, sym_off + off, sizeof(sym)) != sizeof(sym))
         break;
-      if (ELF_STT_FUNC_MASK(sym.st_info) == ELF_STT_FUNC && nfunc < MAX_RELOC_FUNCS)
+      if (ELF_STT_FUNC_MASK(sym.st_info) == ELF_STT_FUNC &&
+          nfunc < MAX_RELOC_FUNCS)
         reloc_funcs[nfunc++] = sym.st_value;
     }
   }

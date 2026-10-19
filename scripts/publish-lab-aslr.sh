@@ -27,6 +27,7 @@ if ! git show-ref --verify --quiet refs/heads/lab-aslr; then
 fi
 
 echo "→ origin/main = Initial commit (откат удалённого main)"
+git remote set-url origin git@github.com:byTheTV/xv6-riscv.git
 git push origin main --force-with-lease
 
 echo "→ origin/lab-aslr"

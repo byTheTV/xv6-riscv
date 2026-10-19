@@ -64,8 +64,8 @@ struct elfsym {
   uint64 st_size;
 };
 
-#define ELF_SHT_PROGBITS 1
-#define ELF_SHT_SYMTAB   2
+#define ELF_SHT_PROGBITS     1
+#define ELF_SHT_SYMTAB       2
 #define ELF_SHF_WRITE        0x1
 #define ELF_SHF_ALLOC        0x2
 #define ELF_SHF_EXECINSTR    0x4
