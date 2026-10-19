@@ -1,8 +1,8 @@
 #!/bin/sh
 set -e
 cd "$(dirname "$0")/.."
-TOOL="${TOOLPREFIX:-riscv64-unknown-elf-}nm"
-WIN=$("$TOOL" user/_victim 2>/dev/null | awk '$3=="win" {print $1; exit}')
+NM="${NM:-${TOOLPREFIX:-riscv64-unknown-elf-}nm}"
+WIN=$("$NM" user/_victim 2>/dev/null | awk '$3=="win" {print $1; exit}')
 if [ -z "$WIN" ]; then
   echo "build user/_victim first (make fs.img)" >&2
   exit 1

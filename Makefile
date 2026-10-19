@@ -178,7 +178,7 @@ UPROGS=\
 	$U/_victim\
 
 payload: user/_victim
-	bash scripts/gen-payload.sh
+	TOOLPREFIX='$(TOOLPREFIX)' bash scripts/gen-payload.sh
 
 fs.img: payload mkfs/mkfs README rvspace payload $(UPROGS)
 	mkfs/mkfs fs.img README rvspace payload $(UPROGS)
