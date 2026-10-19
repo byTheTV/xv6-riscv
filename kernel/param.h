@@ -18,4 +18,6 @@
 #if RANDOMIZE_VA_SPACE
 #define ASLR_LOAD_BIAS_MAX_PAGES  256 // max shift of ELF mapping
 #define ASLR_STACK_GAP_MAX_PAGES  512 // max pages between program and stack
+// Set to 1 to printk load_bias / stack_lo on each exec (noisy).
+#define ASLR_DEBUG                0
 #endif

@@ -59,11 +59,16 @@ kexec(char *path, char **argv)
     goto bad;
 
   uint64 load_bias = 0;
+  uint64 stack_gap = 0;
 #if RANDOMIZE_VA_SPACE
-  acquire(&tickslock);
-  rand_init(ticks ^ ((unsigned long)p->pid << 16) ^ 0x9e3779b97f4a7c15UL);
-  release(&tickslock);
-  load_bias = rand_below(ASLR_LOAD_BIAS_MAX_PAGES) * PGSIZE;
+  aslr_refresh();
+  if (aslr_active()) {
+    acquire(&tickslock);
+    rand_init(ticks ^ ((unsigned long)p->pid << 16) ^ 0x9e3779b97f4a7c15UL);
+    release(&tickslock);
+    load_bias = rand_below(ASLR_LOAD_BIAS_MAX_PAGES) * PGSIZE;
+    stack_gap = rand_below(ASLR_STACK_GAP_MAX_PAGES) * PGSIZE;
+  }
 #endif
 
   uint64 img_hi = 0;
@@ -115,7 +120,7 @@ kexec(char *path, char **argv)
   uint64 sz1;
   uint64 stack_lo;
 #if RANDOMIZE_VA_SPACE
-  stack_lo = sz + rand_below(ASLR_STACK_GAP_MAX_PAGES) * PGSIZE;
+  stack_lo = sz + stack_gap;
   if (stack_lo + (USERSTACK + 1) * PGSIZE > TRAPFRAME)
     goto bad;
 #else
@@ -161,6 +166,11 @@ kexec(char *path, char **argv)
     if (*s == '/')
       last = s + 1;
   safestrcpy(p->name, last, sizeof(p->name));
+
+#if RANDOMIZE_VA_SPACE && ASLR_DEBUG
+  printk("exec %s: aslr=%d load_bias=%p stack_lo=%p\n", p->name, aslr_active(),
+         load_bias, stack_lo);
+#endif
 
   // Commit to the user image.
   oldpagetable = p->pagetable;

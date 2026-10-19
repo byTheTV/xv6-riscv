@@ -32,6 +32,10 @@ void            rand_init(unsigned long);
 unsigned long   rand_next(void);
 unsigned long   rand_below(unsigned long);
 
+// aslr.c
+void            aslr_refresh(void);
+int             aslr_active(void);
+
 // file.c
 struct file*    filealloc(void);
 void            fileclose(struct file*);

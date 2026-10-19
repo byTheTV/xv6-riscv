@@ -2,141 +2,135 @@
 
 ## Что сделали (коротко)
 
-Включили **рандомизацию при каждом `exec`**:
+1. **`load_bias`** — сдвиг ELF-сегментов на случайное число страниц при `exec`.
+2. **`stack_gap`** — случайная дыра между концом образа и стеком.
+3. **`/rvspace`** на диске xv6 — runtime вкл/вык ASLR (`kernel/aslr.c`).
+4. **`RANDOMIZE_VA_SPACE`** в `kernel/param.h` — compile-time master switch.
+5. **`ASLR_DEBUG`** — опциональный `printk` в `exec` (по умолчанию `0`).
+6. Вспомогательное: RNG, `reloc_data`, `heapbase`, `aslrtest`, демо **`victim`/`payload`**.
 
-1. **`load_bias`** — сдвиг всех ELF-сегментов на случайное число страниц.
-2. **`stack_gap`** — случайная дыра между концом образа и страницами стека.
-3. **`RANDOMIZE_VA_SPACE`** в `kernel/param.h` — флаг вкл/выкл (как `randomize_va_space` в Linux).
-4. Вспомогательные куски: RNG, релокация указателей в `.data`, `heapbase` для ленивых страниц.
+Связанные заметки: [[aslr-before]], [[exploit-demo]], [[aslr-report]], [[test-results]].
 
 ---
 
-## Изменённые файлы
+## Изменённые и новые файлы
 
 | Файл | Зачем |
 |------|--------|
-| `kernel/param.h` | `RANDOMIZE_VA_SPACE`, лимиты страниц сдвига |
-| `kernel/rand.c` | LCG, `rand_init`, `rand_below` |
-| `kernel/exec.c` | Основная логика ASLR + `reloc_data` |
-| `kernel/elf.h` | `elfshdr`, `elfsym` для релокации |
-| `kernel/proc.h`, `proc.c` | Поле `heapbase` |
-| `kernel/vm.c` | `vmfault` не заполняет «дыры» ниже кучи |
-| `Makefile` | `rand.o`, `user/_aslrtest` |
-| `user/aslrtest.c` | Демо разных адресов |
-| `notes/aslr-before.md` | Разбор до кода |
+| `kernel/exec.c` | ASLR в `kexec`, `reloc_data` |
+| `kernel/aslr.c` | Чтение `/rvspace` |
+| `kernel/rand.c` | LCG |
+| `kernel/param.h` | Лимиты, `ASLR_DEBUG` |
+| `kernel/proc.h`, `proc.c`, `vm.c` | `heapbase`, `vmfault` |
+| `kernel/elf.h` | Секции/symtab для релокации |
+| `user/aslrtest.c` | Печать адресов |
+| `user/victim.c`, `user/victim_stub.c` | Демо overflow |
+| `scripts/gen-payload.*` | Сборка `payload` на хосте |
+| `rvspace` | Шаблон флага (в `fs.img`) |
+| `notes/*` | Документация и отчёт |
 
 ---
 
-## Как работает `exec` теперь
+## Как работает `exec`
 
 ```text
-load_bias = random * PGSIZE
+aslr_refresh()   // перечитать /rvspace
+если aslr_active():
+  load_bias, stack_gap = random * PGSIZE
 для каждого ELF LOAD:
   va = ph.vaddr + load_bias
-  uvmalloc(PGROUNDUP(va), va + memsz)   // без заливки дыры [0, va)
-  loadseg(va)
-  если сегмент writable → reloc_data()  // починить указатели в .data
-
-stack_lo = PGROUNDUP(конец_образа) + random_gap
-uvmalloc(stack_lo, stack_lo + (USERSTACK+1)*PGSIZE)
+  uvmalloc(PGROUNDUP(va), va + memsz)
+  loadseg(va); reloc_data() для writable сегментов
+stack_lo = PGROUNDUP(конец образа) + stack_gap
 epc = elf.entry + load_bias
-heapbase = sz   // куча только от конца стека вверх
+heapbase = sz
 ```
 
-### Почему нужна `reloc_data`
+### `reloc_data`
 
-User-программы собраны **не PIE** (`user/user.ld` → база 0). В `.data` лежат **абсолютные** указатели на функции и строки (`quicktests[]` в `usertests`).
+Не-PIE бинарники хранят абсолютные указатели в `.data`. Релокация по **symtab** (функции) и **rodata** + случай `{0, str}` для функции по адресу 0.
 
-Если только сдвинуть сегменты, указатель `copyin` остаётся `0x4ac`, а код уже по `0x4ac + load_bias` → падение (мы видели `sepc=0x4ac`).
+### `heapbase`
 
-Релокация:
-
-- читает **symtab** из ELF-файла;
-- сдвигает слова, которые равны адресу **функции** (`STT_FUNC`);
-- или попадают в **`.rodata`** (флаги секции: alloc, не write, не exec);
-- особый случай `{0, "имя"}` когда функция лежит по адресу **0** (`copyinstr1`).
-
-### Почему `heapbase`
-
-`p->sz` после exec — верх стека (далеко в памяти). Диапазон `[0, sz)` включает **дыры** без PTE.
-
-Ленивый `vmfault` раньше мог **создать страницу по адресу 0** при `read(fd, NULL, …)` — ломало тест `copyout`.  
-Теперь: `vmfault` отказывает, если `va < p->heapbase` (начало кучи = конец стека после exec).
+`p->sz` покрывает дыры в VA; без `heapbase` ленивый `vmfault` мог бы отмапить страницу по `NULL` (тест `copyout`).
 
 ---
 
-## Что НЕ трогали
+## Runtime: `/rvspace`
 
-- `TRAMPOLINE` / `TRAPFRAME` — как в `proc_pagetable()`.
-- Ядерная таблица страниц.
-- `user.ld` (линковка по-прежнему с 0; сдвиг только в ядре).
+Аналог Linux `randomize_va_space`, но имя **`rvspace`** — в xv6 имя файла в каталоге ≤ 14 символов (`DIRSIZ`).
+
+```text
+$ echo 0 > rvspace    # фиксированные адреса (как vanilla)
+$ echo 1 > rvspace    # ASLR при каждом exec
+```
+
+Compile-time: `#define RANDOMIZE_VA_SPACE 0` в `param.h` — отключает ASLR полностью.
+
+Отладка: `#define ASLR_DEBUG 1` — строка `exec name: aslr=… load_bias=… stack_lo=…`.
 
 ---
 
-## Компромиссы и слабые места
+## Демо эксплойта
 
-| Тема | Реальность |
-|------|------------|
-| Энтропия | LCG + `ticks` ^ `pid` — для учебной ОС ок, не криптостойко |
-| Релокация | Эвристика по symtab/rodata, не полный `rela.dyn` как у динамического линкера |
-| PIE | В toolchain Docker `-pie` не поддержан — без релокации в ядре код бы не сдвинуть |
-| Дыры | Между кодом и стеком остаются немапленные VA; `heapbase` защищает от ложного vmfault |
-| Fork | Дочерний процесс наследует раскладку до следующего `exec` — нормально |
+См. [[exploit-demo]]: `victim payload` при `rvspace=0` vs `1`.
+
+---
+
+## Что НЕ входит в эту ЛР (другие задания курса)
+
+- `vmprint` — лаба **pteprint**
+- Lazy `sbrk` целиком — **lazyalloc** (мы только совместимость)
+- COW fork — **cow**
+- Swap, huge pages, shmem, NIC и т.д.
+
+---
+
+## Защита: шпаргалка (раздел C)
+
+### Карта памяти
+
+- **Верх фиксирован:** `TRAPFRAME`, `TRAMPOLINE`.
+- **Рандомизируем:** база ELF + зазор до стека.
+- **Куча** растёт от `heapbase` (= конец стека после `exec`) вверх к `TRAPFRAME`.
+
+### `fork` vs `exec`
+
+- **`fork`** — копия адресного пространства родителя (ASLR не пересчитывается).
+- **`exec`** — новая раскладка, новый `load_bias` / `stack_gap`.
+
+### Ограничения
+
+- Слабый RNG; мало бит энтропии в пределах `ASLR_*_MAX_PAGES`.
+- Релокация эвристическая, не dynamic linker.
+- Нет KASLR / ASLR для `mmap`.
 
 ---
 
 ## Как проверять
 
-### Сборка (Docker ITMO)
-
 ```bash
-docker pull --platform linux/amd64 vityamand/xv6
-docker run --platform linux/amd64 --rm -v "$PWD":/xv6 vityamand/xv6:latest bash -c 'cd /xv6 && make qemu'
-```
+# Docker ITMO
+make fs.img && make qemu
 
-### Быстрые тесты
-
-```bash
 python3 test-xv6.py -q usertests
+exec aslrtest
+echo 0 > rvspace && victim payload
+echo 1 > rvspace && victim payload
 ```
 
-Ожидание: `ALL TESTS PASSED` (проверено в Docker).
-
-### Адреса меняются
-
-В QEMU несколько раз (каждый раз новый процесс через `exec`):
-
-```text
-exec aslrtest
-exec aslrtest
-```
-
-Программа `aslrtest` печатает `main=…` и `stack=…` — значения должны **отличаться** между запусками (редко могут совпасть случайно).
-
-### Выключить ASLR
-
-В `kernel/param.h` поставить `#define RANDOMIZE_VA_SPACE 0`, пересобрать — адреса снова стабильны как в vanilla xv6.
+Актуальный лог: [[test-results]].
 
 ---
 
-## Куда смотреть в коде
+## Отчёт для Moodle
 
-- Сдвиг и стек: `kernel/exec.c` → `kexec()`
-- RNG: `kernel/rand.c`
-- Лимиты: `kernel/param.h`
-- Ленивая аллокация: `kernel/vm.c` → `vmfault()`
-- Поле процесса: `kernel/proc.h` → `heapbase`
+Шаблон: [[aslr-report]] — перенеси в PDF по правилам os-course.
 
 ---
 
-## Что можно улучшить дальше
+## Возможные улучшения (не обязательны)
 
-- [ ] Парсить `.rela.dyn` / включить PIE, когда линкер позволит
-- [ ] Рандомизировать **верх стека** ближе к `TRAPFRAME` (сложнее с `p->sz`)
-- [ ] Сильнее RNG (hardware seed, если появится)
-- [ ] Syscall `setrandomize` / per-process флаг
-- [ ] Отдельный CI-тест на «два exec → разные адреса»
-
----
-
-*Связанные заметки: [[aslr-before]]*
+- [ ] Syscall вместо файла `/rvspace`
+- [ ] Полные ELF relocations / PIE
+- [ ] Больше энтропии в RNG

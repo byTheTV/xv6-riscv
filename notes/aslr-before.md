@@ -16,8 +16,9 @@
 
 - [x] Знаю, что такое виртуальный адрес vs физический
 - [x] Понимаю роль `exec` / `sbrk` / `p->sz`
-- [ ] После реализации: умею показать разные адреса при двух запусках
-- [ ] После реализации: `usertests` проходят
+- [x] После реализации: умею показать разные адреса при двух запусках (`aslrtest`)
+- [x] После реализации: `usertests` проходят
+- [x] Runtime-флаг `/rvspace` и демо `victim` (см. [[exploit-demo]])
 
 ---
 
@@ -202,7 +203,15 @@ p->trapframe->sp = sp;
 
 ### Шаг 5 — `notes/aslr-after.md`
 
-- [ ] Что изменили, компромиссы, ссылки на код
+- [x] Что изменили, компромиссы, ссылки на код
+
+### Шаг 6 — пакет на сдачу (B/C)
+
+- [x] Демо эксплойта — [[exploit-demo]]
+- [x] Runtime `/rvspace` — `kernel/aslr.c`
+- [x] `ASLR_DEBUG` в `param.h`
+- [x] Лог тестов — [[test-results]]
+- [x] Шаблон отчёта — [[aslr-report]]
 
 ---
 
@@ -234,9 +243,9 @@ loadseg(pagetable, ph.vaddr, ip, ph.off, ph.filesz);
 
 ## 8. Как будем проверять ASLR (идея)
 
-1. Собрать `user/aslrtest.c` (или `printp` из pteprint): вывести `%p` на `main` и адрес локальной переменной на стеке.
-2. Запустить несколько раз **новый** процесс (не fork без exec): `./aslrtest` в init или вручную в qemu.
-3. При `RANDOMIZE_VA_SPACE=0` адреса стабильны; при `1` — меняются (могут совпасть случайно — редко).
+1. `exec aslrtest` — `%p` для `main` и стека.
+2. `echo 0|1 > rvspace` — сравнить стабильные и случайные адреса.
+3. `victim payload` — см. [[exploit-demo]].
 
 ---
 
@@ -251,4 +260,4 @@ loadseg(pagetable, ph.vaddr, ip, ph.off, ph.filesz);
 
 ---
 
-*Следующий шаг: коммит этих заметок → RNG → правки `exec.c`.*
+*Дальше: [[aslr-after]], [[exploit-demo]], [[aslr-report]].*

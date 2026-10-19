@@ -31,7 +31,8 @@ OBJS = \
   $K/virtio_disk.o \
   $K/buddy.o \
   $K/list.o \
-  $K/rand.o
+  $K/rand.o \
+  $K/aslr.o
 
 # riscv64-unknown-elf- or riscv64-linux-gnu-
 # perhaps in /opt/riscv/bin
@@ -111,11 +112,18 @@ _%: %.o $(ULIB) $U/user.ld
 	$(OBJDUMP) -S $@ > $*.asm
 	$(OBJDUMP) -t $@ | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $*.sym
 
+# victim uses custom link order (see victim_stub.c); rule above is overridden.
+
 $U/usys.S : $U/usys.pl
 	perl $U/usys.pl > $U/usys.S
 
 $U/usys.o : $U/usys.S
 	$(CC) $(CFLAGS) -c -o $U/usys.o $U/usys.S
+
+$U/_victim: user/victim_stub.o user/victim.o $(ULIB)
+	$(LD) $(LDFLAGS) -T $U/user.ld -o $@ user/victim_stub.o user/victim.o $(ULIB)
+	$(OBJDUMP) -S $@ > user/victim.asm
+	$(OBJDUMP) -t $@ | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > user/victim.sym
 
 $U/_forktest: $U/forktest.o $(ULIB)
 	# forktest has less library code linked in - needs to be small
@@ -169,9 +177,13 @@ UPROGS=\
 	$U/_cowtest\
 	$U/_lazytests\
 	$U/_aslrtest\
+	$U/_victim\
 
-fs.img: mkfs/mkfs README $(UPROGS)
-	mkfs/mkfs fs.img README $(UPROGS)
+payload: user/_victim
+	bash scripts/gen-payload.sh
+
+fs.img: payload mkfs/mkfs README rvspace payload $(UPROGS)
+	mkfs/mkfs fs.img README rvspace payload $(UPROGS)
 
 -include kernel/*.d user/*.d
 
