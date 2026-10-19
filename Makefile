@@ -112,8 +112,6 @@ _%: %.o $(ULIB) $U/user.ld
 	$(OBJDUMP) -S $@ > $*.asm
 	$(OBJDUMP) -t $@ | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $*.sym
 
-# victim uses custom link order (see victim_stub.c); rule above is overridden.
-
 $U/usys.S : $U/usys.pl
 	perl $U/usys.pl > $U/usys.S
 

@@ -463,6 +463,7 @@ vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read)
 
   if (va >= psz)
     return 0;
+  // don't fill ASLR holes below the heap
   if (p && va < p->heapbase)
     return 0;
   va = PGROUNDDOWN(va);

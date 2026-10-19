@@ -1,5 +1,4 @@
 #!/bin/sh
-# Run from repo root after `make user/_victim`.
 set -e
 cd "$(dirname "$0")/.."
 TOOL="${TOOLPREFIX:-riscv64-unknown-elf-}nm"
@@ -9,4 +8,4 @@ if [ -z "$WIN" ]; then
   exit 1
 fi
 python3 scripts/gen-payload.py "0x$WIN" "${1:-56}" > payload
-echo "wrote payload for win=$WIN (offset ${1:-56})"
+echo "payload: win=0x$WIN offset=${1:-56}"

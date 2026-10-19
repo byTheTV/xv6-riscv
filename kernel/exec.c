@@ -9,7 +9,7 @@
 
 static int loadseg(pde_t *, uint64, struct inode *, uint, uint);
 static void reloc_data(struct inode *, struct elfhdr *, pagetable_t, uint64,
-                       uint64, uint64, uint64);
+                       uint64, uint64);
 
 // map ELF permissions to PTE permission bits.
 int
@@ -105,7 +105,7 @@ kexec(char *path, char **argv)
       goto bad;
 #if RANDOMIZE_VA_SPACE
     if (load_bias != 0 && (ph.flags & ELF_PROG_FLAG_WRITE))
-      reloc_data(ip, &elf, pagetable, va, ph.filesz, load_bias, img_hi);
+      reloc_data(ip, &elf, pagetable, va, ph.filesz, load_bias);
 #endif
   }
   iunlockput(ip);
@@ -115,7 +115,7 @@ kexec(char *path, char **argv)
   p = myproc();
   uint64 oldsz = p->sz;
 
-  // Allocate stack pages (optionally separated from the program by a gap).
+  // Allocate stack pages.
   sz = PGROUNDUP(sz);
   uint64 sz1;
   uint64 stack_lo;
@@ -239,10 +239,10 @@ in_range(uint64 v, uint64 lo, uint64 hi)
   return v >= lo && v < hi;
 }
 
-// Fix absolute pointers in writable segments after load_bias.
+// Non-PIE programs keep absolute addresses in .data; add load_bias.
 static void
 reloc_data(struct inode *ip, struct elfhdr *elf, pagetable_t pagetable,
-           uint64 va, uint64 filesz, uint64 load_bias, uint64 img_hi)
+           uint64 va, uint64 filesz, uint64 load_bias)
 {
   struct elfshdr sh;
   int nfunc = 0;
@@ -260,9 +260,9 @@ reloc_data(struct inode *ip, struct elfhdr *elf, pagetable_t pagetable,
       sym_entsz = sh.entsize;
       have_symtab = 1;
     }
-    // Allocated read-only PROGBITS (typically .rodata).
-    if (sh.type == 1 && sh.addr > 0 && (sh.flags & 0x2) && !(sh.flags & 0x1) &&
-        !(sh.flags & 0x4) && sh.size > 0) {
+    if (sh.type == ELF_SHT_PROGBITS && sh.addr > 0 && (sh.flags & ELF_SHF_ALLOC) &&
+        !(sh.flags & ELF_SHF_WRITE) && !(sh.flags & ELF_SHF_EXECINSTR) &&
+        sh.size > 0) {
       rodata_lo = sh.addr;
       rodata_hi = sh.addr + sh.size;
     }
@@ -294,6 +294,7 @@ reloc_data(struct inode *ip, struct elfhdr *elf, pagetable_t pagetable,
       else if (rodata_hi > rodata_lo && in_range(v, rodata_lo, rodata_hi))
         fix = 1;
     } else if (a + 16 <= end) {
+      // function pointer 0 with a string in .data (e.g. usertests tables)
       uint64 pa1 = walkaddr(pagetable, a + 8);
       if (pa1) {
         uint64 s = *(uint64 *)(pa1 + ((a + 8) - PGROUNDDOWN(a + 8)));

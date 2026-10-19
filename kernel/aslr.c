@@ -6,8 +6,7 @@
 #include "spinlock.h"
 #include "proc.h"
 
-// Runtime toggle: file /rvspace on the xv6 disk (first byte '0' = off).
-// Short name: xv6 DIRSIZ limits directory entry length (see kernel/fs.h).
+// /rvspace in fs root: '0' turns ASLR off (name fits DIRSIZ).
 static int runtime_aslr = 1;
 
 void

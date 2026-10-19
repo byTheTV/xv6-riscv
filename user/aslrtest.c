@@ -1,4 +1,3 @@
-// Print code and stack addresses to verify ASLR across exec.
 #include "kernel/types.h"
 #include "user/user.h"
 

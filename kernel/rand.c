@@ -1,7 +1,6 @@
 #include "types.h"
 #include "param.h"
 
-// Simple LCG (glibc-style constants). Good enough for teaching ASLR.
 static unsigned long rand_state = 1;
 
 void
@@ -17,7 +16,6 @@ rand_next(void)
   return (rand_state / 65536UL) % 32768UL;
 }
 
-// Uniform value in [0, max). If max == 0, returns 0.
 unsigned long
 rand_below(unsigned long max)
 {

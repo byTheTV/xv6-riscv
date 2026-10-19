@@ -1,4 +1,4 @@
-// Linked first so win() is not at virtual address 0 in the ELF file.
+// Linked before victim.o so win is not at ELF VA 0.
 void
 victim_text_stub(void)
 {

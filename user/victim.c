@@ -1,4 +1,3 @@
-// Deliberately vulnerable program for the ASLR overflow demo.
 #include "kernel/types.h"
 #include "user/user.h"
 

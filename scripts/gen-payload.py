@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build stack-smash payload for user/victim (RISC-V 64, little-endian)."""
+# RISC-V 64 LE: padding + saved PC for user/victim.
 import struct
 import sys
 
