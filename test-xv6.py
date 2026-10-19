@@ -32,7 +32,13 @@ class QEMU(object):
         self.output = ""
         self.outbytes = bytearray()
         self.reported = 0
-        time.sleep(1)
+        if reset:
+            # Wait until init is up (uart ready). "$ " has no newline so
+            # it may never show up in a pipe; sleep(1) is too short on CI.
+            self.monitor('^init: starting sh', timeout=30)
+            time.sleep(1)
+        else:
+            time.sleep(1)
 
     def reset_fs(self):
         try:
