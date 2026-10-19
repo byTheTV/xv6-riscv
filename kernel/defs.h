@@ -27,6 +27,11 @@ void            consputc(int);
 // exec.c
 int             kexec(char*, char**);
 
+// rand.c
+void            rand_init(unsigned long);
+unsigned long   rand_next(void);
+unsigned long   rand_below(unsigned long);
+
 // file.c
 struct file*    filealloc(void);
 void            fileclose(struct file*);

@@ -12,3 +12,10 @@
 #define FSSIZE      2000              // size of file system in blocks
 #define MAXPATH     128               // maximum file path name
 #define USERSTACK   1                 // user stack pages
+
+// Address space layout randomization (see kernel/exec.c).
+#define RANDOMIZE_VA_SPACE 1
+#if RANDOMIZE_VA_SPACE
+#define ASLR_LOAD_BIAS_MAX_PAGES  256 // max shift of ELF mapping
+#define ASLR_STACK_GAP_MAX_PAGES  512 // max pages between program and stack
+#endif
