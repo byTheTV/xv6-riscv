@@ -4,10 +4,11 @@
 #define PAYLOAD_MAX 400
 
 void
-vuln(char *input)
+vuln(char *input, int n)
 {
   char buf[48];
-  strcpy(buf, input);
+  // memmove, not strcpy: payload is binary and contains NULs (the VA).
+  memmove(buf, input, n);
 }
 
 void
@@ -39,10 +40,8 @@ main(int argc, char *argv[])
     printf("victim: read failed\n");
     exit(1);
   }
-  payload[n] = 0;
-
   printf("victim: main=%p win=%p\n", main, win);
-  vuln(payload);
+  vuln(payload, n);
   printf("victim: returned normally (overflow failed)\n");
   exit(0);
 }
