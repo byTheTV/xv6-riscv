@@ -1,0 +1,24 @@
+docker pull --platform linux/amd64 vityamand/xv6
+./ci/docker/run.sh
+cd xv6
+
+make
+make qemu
+
+echo 1 > rvspace
+aslrtest
+aslrtest
+
+echo 2 > rvspace
+cyclictest
+cyclictest
+
+echo 0 > rvspace
+victim payload
+
+echo 1 > rvspace
+victim payload
+
+# выход из QEMU: Ctrl+A, потом X
+# тесты с хоста (в контейнере):
+# python3 test-xv6.py -q usertests

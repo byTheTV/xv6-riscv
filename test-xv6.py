@@ -32,7 +32,13 @@ class QEMU(object):
         self.output = ""
         self.outbytes = bytearray()
         self.reported = 0
-        time.sleep(1)
+        if reset:
+            # Wait until init is up (uart ready). "$ " has no newline so
+            # it may never show up in a pipe; sleep(1) is too short on CI.
+            self.monitor('^init: starting sh', timeout=30)
+            time.sleep(1)
+        else:
+            time.sleep(1)
 
     def reset_fs(self):
         try:
@@ -193,6 +199,40 @@ def test_crash():
     test_log()
     test_forphan()
     test_dorphan()
+
+def test_aslr():
+    q = QEMU(True)
+    q.cmd("echo 1 > rvspace\n")
+    time.sleep(0.5)
+    q.cmd("aslrtest\n")
+    q.monitor(r'^aslrtest: main=', timeout=30)
+    q.cmd("aslrtest\n")
+    q.monitor(r'^aslrtest: main=', timeout=30)
+    q.stop()
+    print("OK")
+
+def test_cyclic():
+    q = QEMU(True)
+    q.cmd("echo 2 > rvspace\n")
+    time.sleep(0.5)
+    q.cmd("cyclictest\n")
+    q.monitor(r'^cyclictest: WRAP heap', timeout=60)
+    q.read()
+    if q.match(r'^cyclictest: sbrk failed', exit=False):
+        q.error(r'cyclictest sbrk')
+    q.cmd("cyclictest\n")
+    q.monitor(r'^cyclictest: WRAP heap', timeout=60)
+    q.stop()
+    print("OK")
+
+def test_mode2_usertests():
+    q = QEMU(True)
+    q.cmd("echo 2 > rvspace\n")
+    time.sleep(0.5)
+    q.cmd("usertests -q\n")
+    q.monitor('^ALL TESTS PASSED', progress='test', timeout=400)
+    q.stop()
+    print("OK")
 
 def test_usertests(test=""):
     timeout = 600

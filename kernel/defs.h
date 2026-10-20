@@ -27,6 +27,22 @@ void            consputc(int);
 // exec.c
 int             kexec(char*, char**);
 
+// rand.c
+void            rand_init(unsigned long);
+unsigned long   rand_next(void);
+unsigned long   rand_below(unsigned long);
+
+// aslr.c
+void            aslr_refresh(void);
+int             aslr_mode(void);
+int             aslr_active(void);
+int             aslr_cyclic(void);
+uint64          aslr_ring_lo(void);
+uint64          aslr_ring_len(void);
+uint64          aslr_ring_hi(void);
+uint64          aslr_ring_next_page(uint64);
+int             aslr_in_heap(struct proc *, uint64);
+
 // file.c
 struct file*    filealloc(void);
 void            fileclose(struct file*);
@@ -84,6 +100,8 @@ int             cpuid(void);
 void            kexit(int);
 int             kfork(void);
 int             growproc(int);
+int             growproc_ring(int, int);
+uint64          ring_free_ahead(struct proc *);
 void            proc_mapstacks(pagetable_t);
 pagetable_t     proc_pagetable(struct proc *);
 void            proc_freepagetable(pagetable_t, uint64);
@@ -159,6 +177,7 @@ void            kvmmap(pagetable_t, uint64, uint64, uint64, int);
 int             mappages(pagetable_t, uint64, uint64, uint64, int);
 pagetable_t     uvmcreate(void);
 uint64          uvmalloc(pagetable_t, uint64, uint64, int);
+int             uvmmap1(pagetable_t, uint64, int);
 uint64          uvmdealloc(pagetable_t, uint64, uint64);
 int             uvmcopy(pagetable_t, pagetable_t, uint64);
 void            uvmfree(pagetable_t, uint64);

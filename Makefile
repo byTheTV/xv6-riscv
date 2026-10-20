@@ -30,7 +30,9 @@ OBJS = \
   $K/plic.o \
   $K/virtio_disk.o \
   $K/buddy.o \
-  $K/list.o
+  $K/list.o \
+  $K/rand.o \
+  $K/aslr.o
 
 # riscv64-unknown-elf- or riscv64-linux-gnu-
 # perhaps in /opt/riscv/bin
@@ -116,6 +118,11 @@ $U/usys.S : $U/usys.pl
 $U/usys.o : $U/usys.S
 	$(CC) $(CFLAGS) -c -o $U/usys.o $U/usys.S
 
+$U/_victim: user/victim_stub.o user/victim.o $(ULIB)
+	$(LD) $(LDFLAGS) -T $U/user.ld -o $@ user/victim_stub.o user/victim.o $(ULIB)
+	$(OBJDUMP) -S $@ > user/victim.asm
+	$(OBJDUMP) -t $@ | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > user/victim.sym
+
 $U/_forktest: $U/forktest.o $(ULIB)
 	# forktest has less library code linked in - needs to be small
 	# in order to be able to max out the proc table.
@@ -167,9 +174,15 @@ UPROGS=\
 	$U/_alloctest\
 	$U/_cowtest\
 	$U/_lazytests\
+	$U/_aslrtest\
+	$U/_cyclictest\
+	$U/_victim\
 
-fs.img: mkfs/mkfs README $(UPROGS)
-	mkfs/mkfs fs.img README $(UPROGS)
+payload: user/_victim
+	TOOLPREFIX='$(TOOLPREFIX)' bash scripts/gen-payload.sh
+
+fs.img: payload mkfs/mkfs README rvspace payload $(UPROGS)
+	mkfs/mkfs fs.img README rvspace payload $(UPROGS)
 
 -include kernel/*.d user/*.d
 
@@ -193,7 +206,7 @@ endif
 
 QEMUOPTS = -machine virt -bios none -kernel $K/kernel -m 128M -smp $(CPUS) -nographic
 QEMUOPTS += -global virtio-mmio.force-legacy=false
-QEMUOPTS += -drive file=fs.img,if=none,format=raw,id=x0
+QEMUOPTS += -drive file=fs.img,if=none,format=raw,id=x0,file.locking=off
 QEMUOPTS += -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
 
 qemu: check-qemu-version $K/kernel fs.img

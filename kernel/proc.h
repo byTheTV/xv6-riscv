@@ -93,8 +93,13 @@ struct proc {
   struct proc *parent; // Parent process
 
   // these are private to the process, so p->lock need not be held.
-  uint64 kstack;               // Virtual address of kernel stack
-  uint64 sz;                   // Size of process memory (bytes)
+  uint64 kstack;    // Virtual address of kernel stack
+  uint64 sz;        // Size of process memory (bytes)
+  uint64 heapbase;  // first heap byte (cyclic) / min heap VA
+  uint64 heaptop;   // cyclic: next heap byte on the ring
+  uint64 heapbytes; // cyclic: allocated heap bytes
+  uint64 ringlo;    // cyclic window [ringlo, ringhi); 0 = off
+  uint64 ringhi;
   pagetable_t pagetable;       // User page table
   struct trapframe *trapframe; // data page for trampoline.S
   struct context context;      // swtch() here to run process

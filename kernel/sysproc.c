@@ -42,10 +42,46 @@ sys_sbrk(void)
   uint64 addr;
   int t;
   int n;
+  struct proc *p = myproc();
 
   argint(0, &n);
   argint(1, &t);
-  addr = myproc()->sz;
+
+  if (p->ringlo && p->sz <= p->ringhi) {
+    addr = p->heaptop;
+    if (n == 0) {
+      // After wrap, heaptop < heapbase. Report heapbase+heapbytes so
+      // countfree's sbrk(-(sbrk(0)-old)) can shrink.
+      if (p->heapbytes > 0 && p->heaptop <= p->heapbase)
+        return p->heapbase + p->heapbytes;
+      return addr;
+    }
+    if (n > 0) {
+      // Huge sbrk (usertests). Page-sized allocs stay on the ring (countfree).
+      if ((uint64)n > aslr_ring_len()) {
+        uint64 from = addr;
+        if (p->heapbytes > 0 && addr < p->heapbase)
+          from = p->ringhi;
+        if (from + n < from || from + n > TRAPFRAME)
+          return -1;
+        if (t == SBRK_EAGER) {
+          if (uvmalloc(p->pagetable, from, from + n, PTE_W) == 0)
+            return -1;
+        }
+        p->sz = from + n;
+        return addr;
+      }
+    }
+    if (t == SBRK_EAGER || n < 0) {
+      if (growproc_ring(n, 1) < 0)
+        return -1;
+    } else if (growproc_ring(n, 0) < 0) {
+      return -1;
+    }
+    return addr;
+  }
+
+  addr = p->sz;
 
   if (t == SBRK_EAGER || n < 0) {
     if (growproc(n) < 0) {
@@ -59,7 +95,7 @@ sys_sbrk(void)
       return -1;
     if (addr + n > TRAPFRAME)
       return -1;
-    myproc()->sz += n;
+    p->sz += n;
   }
   return addr;
 }

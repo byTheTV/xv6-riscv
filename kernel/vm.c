@@ -212,6 +212,27 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
   }
 }
 
+int
+uvmmap1(pagetable_t pagetable, uint64 va, int xperm)
+{
+  char *mem;
+
+  if (va < PGSIZE || va >= TRAPFRAME || (va % PGSIZE) != 0)
+    return -1;
+  if (ismapped(pagetable, va))
+    return -1;
+  mem = kalloc();
+  if (mem == 0)
+    return -1;
+  memset(mem, 0, PGSIZE);
+  if (mappages(pagetable, va, PGSIZE, (uint64)mem, PTE_R | PTE_U | xperm) !=
+      0) {
+    kfree(mem);
+    return -1;
+  }
+  return 0;
+}
+
 // Allocate PTEs and physical memory to grow a process from oldsz to
 // newsz, which need not be page aligned.  Returns new size or 0 on error.
 uint64
@@ -459,9 +480,21 @@ uint64
 vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read)
 {
   uint64 mem;
+  struct proc *p = myproc();
 
-  if (va >= psz)
-    return 0;
+  if (p && p->ringlo) {
+    if (p->sz > p->ringhi && va >= p->heapbase && va < p->sz) {
+      // linear overflow (usertests lazy_alloc / sbrkmuch)
+    } else if (!aslr_in_heap(p, va)) {
+      return 0;
+    }
+  } else {
+    if (va >= psz)
+      return 0;
+    // don't fill ASLR holes below the heap
+    if (p && va < p->heapbase)
+      return 0;
+  }
   va = PGROUNDDOWN(va);
   if (ismapped(pagetable, va)) {
     return 0;
