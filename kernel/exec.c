@@ -38,6 +38,11 @@ kexec(char *path, char **argv)
   pagetable_t pagetable = 0, oldpagetable;
   struct proc *p = myproc();
   uint64 old_heapbase = p->heapbase;
+  uint64 old_heaptop = p->heaptop;
+  uint64 old_heapbytes = p->heapbytes;
+  uint64 old_ringlo = p->ringlo;
+  uint64 old_ringhi = p->ringhi;
+  int cyclic = 0;
 
   begin_op();
 
@@ -62,7 +67,6 @@ kexec(char *path, char **argv)
   uint64 load_bias = 0;
   uint64 stack_gap = 0;
 #if RANDOMIZE_VA_SPACE
-  int cyclic = 0;
   aslr_refresh();
   if (aslr_active()) {
     acquire(&tickslock);
@@ -73,8 +77,9 @@ kexec(char *path, char **argv)
     if (!cyclic) {
       load_bias = rand_below(ASLR_LOAD_BIAS_MAX_PAGES) * PGSIZE;
     } else {
-      // Keep the ELF image contiguous (RISC-V auipc cannot wrap a split
-      // mapping) and place [image][gap][stack] as one blob in the ring.
+      // Image stays contiguous. Leave a free page at ring_lo so heap wrap
+      // via % lands before the image, and a free page after the stack so
+      // the first sbrk is still above the program.
       uint64 img_hi = 0;
       for (i = 0, off = elf.phoff; i < elf.phnum; i++, off += sizeof(ph)) {
         if (readi(ip, 0, (uint64)&ph, off, sizeof(ph)) != sizeof(ph))
@@ -92,13 +97,15 @@ kexec(char *path, char **argv)
       }
       uint64 img_pages = PGROUNDUP(img_hi);
       uint64 stack_need = (uint64)(USERSTACK + 1) * PGSIZE;
-      uint64 min_need = img_pages + stack_need;
+      uint64 reserve = 2 * PGSIZE;
+      uint64 min_need = img_pages + stack_need + reserve;
       if (min_need >= aslr_ring_len())
         goto bad;
       if (stack_gap > aslr_ring_len() - min_need)
         stack_gap = aslr_ring_len() - min_need;
       uint64 slack = aslr_ring_len() - min_need - stack_gap;
-      load_bias = aslr_ring_lo() + rand_below(slack / PGSIZE + 1) * PGSIZE;
+      load_bias =
+        aslr_ring_lo() + PGSIZE + rand_below(slack / PGSIZE + 1) * PGSIZE;
     }
   }
 #endif
@@ -165,7 +172,21 @@ kexec(char *path, char **argv)
   stackbase = sp - USERSTACK * PGSIZE;
 #if RANDOMIZE_VA_SPACE
   // New address space: don't use parent's heapbase during copyout/vmfault.
-  p->heapbase = stack_lo;
+  if (cyclic) {
+    p->ringlo = aslr_ring_lo();
+    p->ringhi = aslr_ring_hi();
+    p->heapbase = sz;
+    p->heaptop = sz;
+    p->heapbytes = 0;
+    if (p->heaptop >= p->ringhi)
+      p->heaptop = p->ringlo;
+  } else {
+    p->heapbase = stack_lo;
+    p->ringlo = 0;
+    p->ringhi = 0;
+    p->heaptop = 0;
+    p->heapbytes = 0;
+  }
 #endif
 
   // Copy argument strings into new stack, remember their
@@ -214,17 +235,31 @@ kexec(char *path, char **argv)
   oldpagetable = p->pagetable;
   p->pagetable = pagetable;
   p->sz = sz;
-  p->heapbase = sz;
+  if (!cyclic)
+    p->heapbase = sz;
   p->trapframe->epc = elf.entry + load_bias;
   p->trapframe->sp = sp; // initial stack pointer
-  proc_freepagetable(oldpagetable, oldsz);
+  {
+    uint64 old_free = oldsz;
+    if (old_ringlo && old_ringhi > old_free)
+      old_free = old_ringhi;
+    proc_freepagetable(oldpagetable, old_free);
+  }
 
   return argc; // this ends up in a0, the first argument to main(argc, argv)
 
 bad:
   p->heapbase = old_heapbase;
-  if (pagetable)
-    proc_freepagetable(pagetable, sz);
+  p->heaptop = old_heaptop;
+  p->heapbytes = old_heapbytes;
+  p->ringlo = old_ringlo;
+  p->ringhi = old_ringhi;
+  if (pagetable) {
+    uint64 new_free = sz;
+    if (cyclic && aslr_ring_hi() > new_free)
+      new_free = aslr_ring_hi();
+    proc_freepagetable(pagetable, new_free);
+  }
   if (ip) {
     iunlockput(ip);
     end_op();

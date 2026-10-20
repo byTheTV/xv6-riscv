@@ -158,11 +158,19 @@ freeproc(struct proc *p)
   if (p->trapframe)
     kfree((void *)p->trapframe);
   p->trapframe = 0;
-  if (p->pagetable)
-    proc_freepagetable(p->pagetable, p->sz);
+  if (p->pagetable) {
+    uint64 fsz = p->sz;
+    if (p->ringlo && p->ringhi > fsz)
+      fsz = p->ringhi;
+    proc_freepagetable(p->pagetable, fsz);
+  }
   p->pagetable = 0;
   p->sz = 0;
   p->heapbase = 0;
+  p->heaptop = 0;
+  p->heapbytes = 0;
+  p->ringlo = 0;
+  p->ringhi = 0;
   p->pid = 0;
   p->name[0] = 0;
   p->chan = 0;
@@ -231,6 +239,108 @@ userinit(void)
   release(&p->lock);
 }
 
+// Free bytes from heaptop along the ring until image/stack or a full lap.
+uint64
+ring_free_ahead(struct proc *p)
+{
+  uint64 va, n, page, room, cap;
+
+  va = p->heaptop;
+  n = 0;
+  cap = aslr_ring_len();
+  while (n < cap) {
+    if (p->heapbytes > 0 && va == p->heapbase)
+      break;
+    if (va < p->ringlo || va >= p->ringhi)
+      break;
+    page = PGROUNDDOWN(va);
+    if (ismapped(p->pagetable, page) && !aslr_in_heap(p, page) &&
+        page != PGROUNDDOWN(p->heaptop))
+      break;
+    if (ismapped(p->pagetable, page) && !aslr_in_heap(p, page) &&
+        page == PGROUNDDOWN(p->heaptop) && p->heapbytes == 0)
+      break;
+    room = PGSIZE - (va - page);
+    if (va + room > p->ringhi)
+      room = p->ringhi - va;
+    n += room;
+    va += room;
+    if (va >= p->ringhi)
+      va = p->ringlo;
+  }
+  return n;
+}
+
+// Grow or shrink the cyclic heap. Addresses wrap with % at ring_hi.
+int
+growproc_ring(int n, int eager)
+{
+  struct proc *p = myproc();
+  uint64 va, page, room, left, remain, keep;
+
+  if (p->ringlo == 0)
+    return -1;
+  if (n == 0)
+    return 0;
+
+  if (n < 0) {
+    left = (uint64)(-n);
+    if (left > p->heapbytes)
+      left = p->heapbytes;
+    keep = p->heapbytes - left;
+    va = p->heapbase;
+    remain = p->heapbytes;
+    while (remain > 0) {
+      page = PGROUNDDOWN(va);
+      room = PGSIZE - (va - page);
+      if (va + room > p->ringhi)
+        room = p->ringhi - va;
+      if (room > remain)
+        room = remain;
+      if (ismapped(p->pagetable, page))
+        uvmunmap(p->pagetable, page, 1, 1);
+      remain -= room;
+      va += room;
+      if (va >= p->ringhi)
+        va = p->ringlo;
+    }
+    p->heapbytes = 0;
+    p->heaptop = p->heapbase;
+    if (keep > 0)
+      return growproc_ring((int)keep, 1);
+    return 0;
+  }
+
+  left = (uint64)n;
+  va = p->heaptop;
+  while (left > 0) {
+    if (p->heapbytes > 0 && va == p->heapbase)
+      return -1;
+    if (va < p->ringlo || va >= p->ringhi)
+      return -1;
+    page = PGROUNDDOWN(va);
+    if (ismapped(p->pagetable, page)) {
+      if (!aslr_in_heap(p, page))
+        return -1;
+    } else if (eager) {
+      if (uvmmap1(p->pagetable, page, PTE_W) < 0)
+        return -1;
+    }
+    room = PGSIZE - (va - page);
+    if (va + room > p->ringhi)
+      room = p->ringhi - va;
+    if (room > left)
+      room = left;
+    va += room;
+    p->heapbytes += room;
+    left -= room;
+    if (va >= p->ringhi)
+      va = p->ringlo;
+  }
+  p->heaptop = va;
+  return 0;
+}
+
 // Grow or shrink user memory by n bytes.
 // Return 0 on success, -1 on failure.
 int
@@ -238,6 +348,9 @@ growproc(int n)
 {
   uint64 sz;
   struct proc *p = myproc();
+
+  if (p->ringlo && p->sz <= p->ringhi)
+    return growproc_ring(n, 1);
 
   sz = p->sz;
   if (n > 0) {
@@ -269,13 +382,22 @@ kfork(void)
   }
 
   // Copy user memory from parent to child.
-  if (uvmcopy(p->pagetable, np->pagetable, p->sz) < 0) {
-    freeproc(np);
-    release(&np->lock);
-    return -1;
+  {
+    uint64 csz = p->sz;
+    if (p->ringlo && p->ringhi > csz)
+      csz = p->ringhi;
+    if (uvmcopy(p->pagetable, np->pagetable, csz) < 0) {
+      freeproc(np);
+      release(&np->lock);
+      return -1;
+    }
   }
   np->sz = p->sz;
   np->heapbase = p->heapbase;
+  np->heaptop = p->heaptop;
+  np->heapbytes = p->heapbytes;
+  np->ringlo = p->ringlo;
+  np->ringhi = p->ringhi;
 
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);

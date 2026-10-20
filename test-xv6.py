@@ -216,12 +216,12 @@ def test_cyclic():
     q.cmd("echo 2 > rvspace\n")
     time.sleep(0.5)
     q.cmd("cyclictest\n")
-    q.monitor(r'^cyclictest: sbrk=', timeout=30)
+    q.monitor(r'^cyclictest: WRAP heap', timeout=60)
     q.read()
     if q.match(r'^cyclictest: sbrk failed', exit=False):
         q.error(r'cyclictest sbrk')
     q.cmd("cyclictest\n")
-    q.monitor(r'^cyclictest: sbrk=', timeout=30)
+    q.monitor(r'^cyclictest: WRAP heap', timeout=60)
     q.stop()
     print("OK")
 
