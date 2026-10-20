@@ -17,5 +17,6 @@
 #if RANDOMIZE_VA_SPACE
 #define ASLR_LOAD_BIAS_MAX_PAGES 256
 #define ASLR_STACK_GAP_MAX_PAGES 512
+#define ASLR_RING_PAGES          1024
 #define ASLR_DEBUG               0
 #endif

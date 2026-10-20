@@ -34,7 +34,12 @@ unsigned long   rand_below(unsigned long);
 
 // aslr.c
 void            aslr_refresh(void);
+int             aslr_mode(void);
 int             aslr_active(void);
+int             aslr_cyclic(void);
+uint64          aslr_ring_lo(void);
+uint64          aslr_ring_len(void);
+uint64          aslr_ring_hi(void);
 
 // file.c
 struct file*    filealloc(void);

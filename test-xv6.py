@@ -200,6 +200,40 @@ def test_crash():
     test_forphan()
     test_dorphan()
 
+def test_aslr():
+    q = QEMU(True)
+    q.cmd("echo 1 > rvspace\n")
+    time.sleep(0.5)
+    q.cmd("aslrtest\n")
+    q.monitor(r'^aslrtest: main=', timeout=30)
+    q.cmd("aslrtest\n")
+    q.monitor(r'^aslrtest: main=', timeout=30)
+    q.stop()
+    print("OK")
+
+def test_cyclic():
+    q = QEMU(True)
+    q.cmd("echo 2 > rvspace\n")
+    time.sleep(0.5)
+    q.cmd("cyclictest\n")
+    q.monitor(r'^cyclictest: sbrk=', timeout=30)
+    q.read()
+    if q.match(r'^cyclictest: sbrk failed', exit=False):
+        q.error(r'cyclictest sbrk')
+    q.cmd("cyclictest\n")
+    q.monitor(r'^cyclictest: sbrk=', timeout=30)
+    q.stop()
+    print("OK")
+
+def test_mode2_usertests():
+    q = QEMU(True)
+    q.cmd("echo 2 > rvspace\n")
+    time.sleep(0.5)
+    q.cmd("usertests -q\n")
+    q.monitor('^ALL TESTS PASSED', progress='test', timeout=400)
+    q.stop()
+    print("OK")
+
 def test_usertests(test=""):
     timeout = 600
     opt = ""

@@ -175,6 +175,7 @@ UPROGS=\
 	$U/_cowtest\
 	$U/_lazytests\
 	$U/_aslrtest\
+	$U/_cyclictest\
 	$U/_victim\
 
 payload: user/_victim

@@ -62,17 +62,46 @@ kexec(char *path, char **argv)
   uint64 load_bias = 0;
   uint64 stack_gap = 0;
 #if RANDOMIZE_VA_SPACE
+  int cyclic = 0;
   aslr_refresh();
   if (aslr_active()) {
     acquire(&tickslock);
     rand_init(ticks ^ ((unsigned long)p->pid << 16) ^ 0x9e3779b97f4a7c15UL);
     release(&tickslock);
-    load_bias = rand_below(ASLR_LOAD_BIAS_MAX_PAGES) * PGSIZE;
+    cyclic = aslr_cyclic();
     stack_gap = rand_below(ASLR_STACK_GAP_MAX_PAGES) * PGSIZE;
+    if (!cyclic) {
+      load_bias = rand_below(ASLR_LOAD_BIAS_MAX_PAGES) * PGSIZE;
+    } else {
+      // Keep the ELF image contiguous (RISC-V auipc cannot wrap a split
+      // mapping) and place [image][gap][stack] as one blob in the ring.
+      uint64 img_hi = 0;
+      for (i = 0, off = elf.phoff; i < elf.phnum; i++, off += sizeof(ph)) {
+        if (readi(ip, 0, (uint64)&ph, off, sizeof(ph)) != sizeof(ph))
+          goto bad;
+        if (ph.type != ELF_PROG_LOAD)
+          continue;
+        if (ph.memsz < ph.filesz)
+          goto bad;
+        if (ph.vaddr % PGSIZE != 0)
+          goto bad;
+        if (ph.vaddr + ph.memsz < ph.vaddr)
+          goto bad;
+        if (ph.vaddr + ph.memsz > img_hi)
+          img_hi = ph.vaddr + ph.memsz;
+      }
+      uint64 img_pages = PGROUNDUP(img_hi);
+      uint64 stack_need = (uint64)(USERSTACK + 1) * PGSIZE;
+      uint64 min_need = img_pages + stack_need;
+      if (min_need >= aslr_ring_len())
+        goto bad;
+      if (stack_gap > aslr_ring_len() - min_need)
+        stack_gap = aslr_ring_len() - min_need;
+      uint64 slack = aslr_ring_len() - min_need - stack_gap;
+      load_bias = aslr_ring_lo() + rand_below(slack / PGSIZE + 1) * PGSIZE;
+    }
   }
 #endif
-
-  uint64 img_hi = 0;
 
   // Load program into memory.
   for (i = 0, off = elf.phoff; i < elf.phnum; i++, off += sizeof(ph)) {
@@ -82,14 +111,14 @@ kexec(char *path, char **argv)
       continue;
     if (ph.memsz < ph.filesz)
       goto bad;
+    if (ph.vaddr % PGSIZE != 0)
+      goto bad;
+    if (ph.vaddr + ph.memsz < ph.vaddr)
+      goto bad;
+    uint64 sz1;
     uint64 va = ph.vaddr + load_bias;
     if (va + ph.memsz < va)
       goto bad;
-    if (ph.vaddr % PGSIZE != 0)
-      goto bad;
-    if (ph.vaddr + ph.memsz > img_hi)
-      img_hi = ph.vaddr + ph.memsz;
-    uint64 sz1;
 #if RANDOMIZE_VA_SPACE
     if ((sz1 = uvmalloc(pagetable, PGROUNDUP(va), va + ph.memsz,
                         flags2perm(ph.flags))) == 0)
@@ -117,9 +146,9 @@ kexec(char *path, char **argv)
   uint64 oldsz = p->sz;
 
   // Allocate stack pages.
-  sz = PGROUNDUP(sz);
   uint64 sz1;
   uint64 stack_lo;
+  sz = PGROUNDUP(sz);
 #if RANDOMIZE_VA_SPACE
   stack_lo = sz + stack_gap;
   if (stack_lo + (USERSTACK + 1) * PGSIZE > TRAPFRAME)
@@ -142,21 +171,25 @@ kexec(char *path, char **argv)
   // Copy argument strings into new stack, remember their
   // addresses in ustack[].
   for (argc = 0; argv[argc]; argc++) {
-    sp -= strlen(argv[argc]) + 1;
+    uint64 narg = strlen(argv[argc]) + 1;
+    sp -= narg;
     sp -= sp % 16; // riscv sp must be 16-byte aligned
     if (sp < stackbase)
       goto bad;
-    if (copyout(pagetable, sz, sp, argv[argc], strlen(argv[argc]) + 1) < 0)
+    if (copyout(pagetable, sz, sp, argv[argc], narg) < 0)
       goto bad;
     ustack[argc] = sp;
   }
   ustack[argc] = 0;
 
   // push a copy of ustack[], the array of argv[] pointers.
-  sp -= (argc + 1) * sizeof(uint64);
-  sp -= sp % 16;
-  if (sp < stackbase)
-    goto bad;
+  {
+    uint64 narg = (argc + 1) * sizeof(uint64);
+    sp -= narg;
+    sp -= sp % 16;
+    if (sp < stackbase)
+      goto bad;
+  }
   if (copyout(pagetable, sz, sp, (char *)ustack, (argc + 1) * sizeof(uint64)) <
       0)
     goto bad;
@@ -173,8 +206,8 @@ kexec(char *path, char **argv)
   safestrcpy(p->name, last, sizeof(p->name));
 
 #if RANDOMIZE_VA_SPACE && ASLR_DEBUG
-  printk("exec %s: aslr=%d load_bias=%p stack_lo=%p\n", p->name, aslr_active(),
-         load_bias, stack_lo);
+  printk("exec %s: aslr=%d cyclic=%d load_bias=%p stack_lo=%p sp=%p\n", p->name,
+         aslr_mode(), cyclic, load_bias, stack_lo, sp);
 #endif
 
   // Commit to the user image.
@@ -290,8 +323,8 @@ reloc_data(struct inode *ip, struct elfhdr *elf, pagetable_t pagetable,
     }
   }
 
-  uint64 end = va + filesz;
-  for (uint64 a = va; a + sizeof(uint64) <= end; a += sizeof(uint64)) {
+  for (uint64 off = 0; off + sizeof(uint64) <= filesz; off += sizeof(uint64)) {
+    uint64 a = va + off;
     uint64 pa0 = walkaddr(pagetable, a);
     if (pa0 == 0)
       continue;
@@ -305,11 +338,11 @@ reloc_data(struct inode *ip, struct elfhdr *elf, pagetable_t pagetable,
         fix = 1;
       else if (rodata_hi > rodata_lo && in_range(v, rodata_lo, rodata_hi))
         fix = 1;
-    } else if (a + 16 <= end) {
-      // function pointer 0 with a string in .data (e.g. usertests tables)
-      uint64 pa1 = walkaddr(pagetable, a + 8);
+    } else if (off + 16 <= filesz) {
+      uint64 a1 = a + 8;
+      uint64 pa1 = walkaddr(pagetable, a1);
       if (pa1) {
-        uint64 *sp = (uint64 *)(pa1 + ((a + 8) - PGROUNDDOWN(a + 8)));
+        uint64 *sp = (uint64 *)(pa1 + (a1 - PGROUNDDOWN(a1)));
         uint64 s;
         memmove(&s, sp, sizeof(s));
         if (rodata_hi > rodata_lo && in_range(s, rodata_lo, rodata_hi))
