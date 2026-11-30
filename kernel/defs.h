@@ -181,6 +181,7 @@ void            plic_complete(int);
 // virtio_disk.c
 void            virtio_disk_init(void);
 void            virtio_disk_rw(struct buf *, int);
+int             virtio_disk_transfer(uint64, void *, uint32, int);
 void            virtio_disk_intr(void);
 
 // number of elements in fixed-size array
