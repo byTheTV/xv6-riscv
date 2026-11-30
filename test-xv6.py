@@ -207,7 +207,8 @@ def test_swapping():
 
 
 def test_usertests(test=""):
-    timeout = 600
+    # execout fills RAM and swap before each of its 15 exec attempts.
+    timeout = 1200
     opt = ""
     if args.q:
         opt = " -q"
