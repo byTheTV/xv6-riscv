@@ -178,6 +178,13 @@ void            plicinithart(void);
 int             plic_claim(void);
 void            plic_complete(int);
 
+// swap.c
+void            swapinit(void);
+int             swap_slot_alloc(void);
+void            swap_slot_free(int);
+int             swap_page_read(int, void *);
+int             swap_page_write(int, void *);
+
 // virtio_disk.c
 void            virtio_disk_init(void);
 void            virtio_disk_rw(struct buf *, int);
