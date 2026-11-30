@@ -46,8 +46,8 @@ static struct disk {
   // for use when completion interrupt arrives.
   // indexed by first descriptor index of chain.
   struct {
-    struct buf *b;
-    char status;
+    int done;
+    uchar status;
   } info[NUM];
 
   // disk command headers.
@@ -215,8 +215,15 @@ alloc3_desc(int *idx)
 void
 virtio_disk_rw(struct buf *b, int write)
 {
-  uint64 sector = b->blockno * (BSIZE / 512);
+  if (virtio_disk_transfer((uint64)b->blockno * (BSIZE / 512), b->data, BSIZE,
+                           write) < 0)
+    panic("virtio_disk_rw status");
+}
 
+// The data buffer must be in directly mapped kernel memory.
+int
+virtio_disk_transfer(uint64 sector, void *data, uint32 len, int write)
+{
   acquire(&disk.vdisk_lock);
 
   // the spec's Section 5.2 says that legacy block operations use
@@ -252,8 +259,8 @@ virtio_disk_rw(struct buf *b, int write)
   disk.desc[idx[0]].flags = VRING_DESC_F_NEXT;
   disk.desc[idx[0]].next = idx[1];
 
-  disk.desc[idx[1]].addr = (uint64)b->data;
-  disk.desc[idx[1]].len = BSIZE;
+  disk.desc[idx[1]].addr = (uint64)data;
+  disk.desc[idx[1]].len = len;
   if (write)
     disk.desc[idx[1]].flags = 0; // device reads b->data
   else
@@ -267,9 +274,7 @@ virtio_disk_rw(struct buf *b, int write)
   disk.desc[idx[2]].flags = VRING_DESC_F_WRITE; // device writes the status
   disk.desc[idx[2]].next = 0;
 
-  // record struct buf for virtio_disk_intr().
-  b->disk = 1;
-  disk.info[idx[0]].b = b;
+  disk.info[idx[0]].done = 0;
 
   // tell the device the first index in our chain of descriptors.
   disk.avail->ring[disk.avail->idx % NUM] = idx[0];
@@ -284,17 +289,18 @@ virtio_disk_rw(struct buf *b, int write)
   *R(VIRTIO_MMIO_QUEUE_NOTIFY) = 0; // value is queue number
 
   // Wait for virtio_disk_intr() to say request has finished.
-  while (b->disk == 1) {
-    sleep_prepare(b);
+  while (!disk.info[idx[0]].done) {
+    sleep_prepare(&disk.info[idx[0]]);
     release(&disk.vdisk_lock);
     sleep();
     acquire(&disk.vdisk_lock);
   }
 
-  disk.info[idx[0]].b = 0;
+  int result = disk.info[idx[0]].status == 0 ? 0 : -1;
   free_chain(idx[0]);
 
   release(&disk.vdisk_lock);
+  return result;
 }
 
 void
@@ -319,12 +325,8 @@ virtio_disk_intr()
     io_fence();
     int id = disk.used->ring[disk.used_idx % NUM].id;
 
-    if (disk.info[id].status != 0)
-      panic("virtio_disk_intr status");
-
-    struct buf *b = disk.info[id].b;
-    b->disk = 0; // disk is done with buf
-    wakeup(b);
+    disk.info[id].done = 1;
+    wakeup(&disk.info[id]);
 
     disk.used_idx += 1;
   }

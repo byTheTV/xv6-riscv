@@ -38,6 +38,10 @@ jobs:
         if: ${{ github.head_ref == 'lab-3' }}
         run: sh ./ci/test/run.sh cowtest lazytests
 
+      - name: Test Swapping
+        if: ${{ github.head_ref == 'lab-swap' }}
+        run: ./test-xv6.py swapping
+
       - name: Test Basic Quick
         run: ./test-xv6.py -q usertests
 

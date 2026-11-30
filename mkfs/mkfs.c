@@ -10,6 +10,7 @@
 #include "kernel/fs.h"
 #include "kernel/stat.h"
 #include "kernel/param.h"
+#include "kernel/swap.h"
 
 #ifndef static_assert
 #define static_assert(a, b)                                                    \
@@ -174,6 +175,11 @@ main(int argc, char *argv[])
   winode(rootino, &din);
 
   balloc(freeblock);
+
+  // Size the raw swap area without including it in the superblock.
+  if (ftruncate(fsfd,
+                (off_t)FSSIZE * BSIZE + (off_t)SWAP_SLOTS * SWAP_SLOT_SIZE) < 0)
+    die("ftruncate swap area");
 
   exit(0);
 }

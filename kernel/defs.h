@@ -9,6 +9,7 @@ struct spinlock;
 struct sleeplock;
 struct stat;
 struct superblock;
+struct swapstats;
 struct list;
 
 // bio.c
@@ -61,6 +62,8 @@ void            ireclaim(int);
 void*           kalloc(void);
 void            kfree(void *);
 void            kinit(void);
+void*           kalloc_user(void);
+uint            kfreepages(void);
 
 // log.c
 void            initlog(int, struct superblock*);
@@ -97,6 +100,10 @@ void            scheduler(void) __attribute__((noreturn));
 void            sched(void);
 void            sleep_prepare(void*);
 void            sleep(void);
+void            sleep_swappable(void);
+void            yield_user(void);
+void*           reclaim_other(struct proc *);
+void*           reclaim_after_tick(struct proc *);
 void            userinit(void);
 int             kwait(uint64);
 void            wakeup(void*);
@@ -159,6 +166,9 @@ void            kvmmap(pagetable_t, uint64, uint64, uint64, int);
 int             mappages(pagetable_t, uint64, uint64, uint64, int);
 pagetable_t     uvmcreate(void);
 uint64          uvmalloc(pagetable_t, uint64, uint64, int);
+uint64          uvmgrow(struct proc *, uint64);
+void*           uvmreclaim(struct proc *, uint64, uint64, uint64);
+int             uvmprepare(struct proc *, uint64, uint64, int);
 uint64          uvmdealloc(pagetable_t, uint64, uint64);
 int             uvmcopy(pagetable_t, pagetable_t, uint64);
 void            uvmfree(pagetable_t, uint64);
@@ -169,7 +179,6 @@ uint64          walkaddr(pagetable_t, uint64);
 int             copyout(pagetable_t, uint64, uint64, char *, uint64);
 int             copyin(pagetable_t, uint64, char *, uint64, uint64);
 int             copyinstr(pagetable_t, uint64, char *, uint64, uint64);
-int             ismapped(pagetable_t, uint64);
 uint64          vmfault(pagetable_t, uint64, uint64, int);
 
 // plic.c
@@ -178,9 +187,20 @@ void            plicinithart(void);
 int             plic_claim(void);
 void            plic_complete(int);
 
+// swap.c
+void            swapinit(void);
+int             swap_slot_alloc(void);
+uint            swap_free_slots(void);
+void            swap_slot_hold(int);
+void            swap_slot_free(int);
+int             swap_page_read(int, void *);
+int             swap_page_write(int, void *, int);
+void            swap_getstats(struct swapstats *);
+
 // virtio_disk.c
 void            virtio_disk_init(void);
 void            virtio_disk_rw(struct buf *, int);
+int             virtio_disk_transfer(uint64, void *, uint32, int);
 void            virtio_disk_intr(void);
 
 // number of elements in fixed-size array

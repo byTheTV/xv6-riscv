@@ -6,6 +6,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "vm.h"
+#include "swap.h"
 
 uint64
 sys_exit(void)
@@ -82,7 +83,7 @@ sys_pause(void)
     }
     sleep_prepare(&ticks);
     release(&tickslock);
-    sleep();
+    sleep_swappable();
     acquire(&tickslock);
   }
   release(&tickslock);
@@ -109,4 +110,16 @@ sys_uptime(void)
   xticks = ticks;
   release(&tickslock);
   return xticks;
+}
+
+uint64
+sys_swapstat(void)
+{
+  uint64 addr;
+  struct swapstats stats;
+  struct proc *p = myproc();
+
+  argaddr(0, &addr);
+  swap_getstats(&stats);
+  return copyout(p->pagetable, p->sz, addr, (char *)&stats, sizeof(stats));
 }
