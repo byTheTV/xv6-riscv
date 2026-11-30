@@ -61,14 +61,20 @@ class QEMU(object):
         self.proc.stdin.write(c)
         self.proc.stdin.flush()
         
-    def crash(self):
+    def qemu_pid(self):
         ps = run(['ps', '-opid', '--no-headers', '--ppid', str(self.proc.pid)], stdout=subprocess.PIPE, encoding='utf8')
         kids = [int(line) for line in ps.stdout.splitlines()]
         if len(kids) == 0:
             print("no qemu")
             sys.exit(1)
-        print("kill", kids[0])
-        os.kill(kids[0], signal.SIGKILL)
+        return kids[0]
+
+    def crash(self, pid=None):
+        if pid is None:
+            pid = self.qemu_pid()
+        print("kill", pid)
+        os.kill(pid, signal.SIGKILL)
+        self.proc.wait(timeout=10)
 
     def stop(self):
         self.proc.terminate()
@@ -130,24 +136,61 @@ class QEMU(object):
 
 def crash_log():
     q = QEMU(True)
-    q.cmd("logstress f0 f1 f2 f3 f4 f5\n")
-    time.sleep(2)
-    q.crash()
-    q.stop()
+    try:
+        q.monitor('^init: starting sh', timeout=30)
 
-def recover_log():
+        # Populate the files before stressing the log so any committed
+        # transaction we catch will leave all six visible after reboot.
+        q.cmd("echo >f0; echo >f1; echo >f2; "
+              "echo >f3; echo >f4; echo >f5; echo logstress-ready\n")
+        q.monitor('^logstress-ready$', timeout=30)
+        pid = q.qemu_pid()
+        with open("fs.img", "rb") as image:
+            block_size = 1024  # BSIZE in kernel/fs.h
+            # The on-disk superblock is block 1. logstart is its sixth uint.
+            log_start = int.from_bytes(
+                os.pread(image.fileno(), 4, block_size + 20), "little")
+            q.cmd("logstress f0 f1 f2 f3 f4 f5\n")
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                # A nonempty on-disk header marks a committed transaction.
+                pending = os.pread(image.fileno(), 4, log_start * block_size)
+                if int.from_bytes(pending, "little") != 0:
+                    q.crash(pid)
+                    header = os.pread(image.fileno(), block_size,
+                                      log_start * block_size)
+                    count = int.from_bytes(header[:4], "little")
+                    blocks = []
+                    for i in range(count):
+                        dst = int.from_bytes(header[4 + 4 * i:8 + 4 * i], "little")
+                        data = os.pread(image.fileno(), block_size,
+                                        (log_start + i + 1) * block_size)
+                        blocks.append((dst * block_size, data))
+                    return blocks
+                time.sleep(0.001)
+        return []
+    finally:
+        q.stop()
+
+def recover_log(blocks):
     q = QEMU()
-    time.sleep(2)
-    q.read()
-    ok = q.match('^recovering', exit=False)
-    if ok:
-        q.cmd("ls\n")
-        q.monitor('f5', timeout=30)
-    q.stop()
-    return ok
+    try:
+        q.monitor('^init: starting sh', timeout=30)
+        recovered = q.match('^recovering', exit=False)
+        if recovered:
+            with open("fs.img", "rb") as image:
+                for offset, data in blocks:
+                    if os.pread(image.fileno(), len(data), offset) != data:
+                        q.error(f"journal replay data at disk offset {offset}")
+            q.cmd("ls\n")
+            q.monitor(r'^f5\s', timeout=30)
+        return recovered
+    finally:
+        q.stop()
 
 def forphan():
     q = QEMU(True)
+    q.monitor('^init: starting sh', timeout=30)
     q.cmd("forphan\n")
     q.monitor('wait', timeout=30)
     q.crash()
@@ -155,6 +198,7 @@ def forphan():
 
 def dorphan():
     q = QEMU(True)
+    q.monitor('^init: starting sh', timeout=30)
     q.cmd("dorphan\n")
     q.monitor('wait', timeout=30)
     q.crash()
@@ -168,9 +212,8 @@ def recover_orphan():
 def test_log():
     print("Test recovery of log")
     for i in range(20):
-        crash_log()
-        ok = recover_log()
-        if ok:
+        blocks = crash_log()
+        if blocks and recover_log(blocks):
             print("OK")
             return
         print("log attempt ", i+1)
