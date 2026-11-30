@@ -194,6 +194,18 @@ def test_crash():
     test_forphan()
     test_dorphan()
 
+def test_swapping():
+    q = QEMU(True)
+    try:
+        q.monitor('^init: starting sh', timeout=30)
+        q.cmd("swaptest\n")
+        q.monitor('^SWAP TESTS PASSED$', '^swaptest:', '^panic:', timeout=300,
+                  progress='^(roundtrip|reclaim|exec|exhaustion):')
+        q.match('^SWAP TESTS PASSED$')
+    finally:
+        q.stop()
+
+
 def test_usertests(test=""):
     timeout = 600
     opt = ""
@@ -204,8 +216,12 @@ def test_usertests(test=""):
         opt += " " + test
     q = QEMU(True)
     q.cmd("usertests" + opt + "\n")
-    q.monitor('^ALL TESTS PASSED', progress='test', timeout=timeout)
-    q.stop()
+    try:
+        q.monitor('^ALL TESTS PASSED', '^FAILED -- lost some free pages',
+                  '^panic:', progress='test', timeout=timeout)
+        q.match('^ALL TESTS PASSED')
+    finally:
+        q.stop()
 
 def main():
     print(args)
