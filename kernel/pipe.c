@@ -89,9 +89,19 @@ pipewrite(struct pipe *pi, uint64 addr, int n)
       wakeup(&pi->nread);
       sleep_prepare(&pi->nwrite);
       release(&pi->lock);
-      sleep();
+      sleep_swappable();
       acquire(&pi->lock);
     } else {
+      if (walkaddr(pr->pagetable, addr + i) == 0) {
+        release(&pi->lock);
+        int ready = uvmprepare(pr, addr + i, 1, 0);
+        acquire(&pi->lock);
+        if (ready == 0)
+          continue; // Recheck the reader and pipe capacity after dropping lock.
+        if (i == 0)
+          i = -1;
+        break;
+      }
       char ch;
       if (copyin(pr->pagetable, pr->sz, &ch, addr + i, 1) == -1) {
         if (i == 0)
@@ -123,12 +133,22 @@ piperead(struct pipe *pi, uint64 addr, int n)
     }
     sleep_prepare(&pi->nread); //DOC: piperead-sleep
     release(&pi->lock);
-    sleep();
+    sleep_swappable();
     acquire(&pi->lock);
   }
-  for (i = 0; i < n; i++) { //DOC: piperead-copy
+  for (i = 0; i < n;) { //DOC: piperead-copy
     if (pi->nread == pi->nwrite)
       break;
+    if (walkaddr(pr->pagetable, addr + i) == 0) {
+      release(&pi->lock);
+      int ready = uvmprepare(pr, addr + i, 1, 1);
+      acquire(&pi->lock);
+      if (ready == 0)
+        continue;
+      if (i == 0)
+        i = -1;
+      break;
+    }
     ch = pi->data[pi->nread % PIPESIZE];
     if (copyout(pr->pagetable, pr->sz, addr + i, &ch, 1) == -1) {
       if (i == 0)
@@ -136,6 +156,7 @@ piperead(struct pipe *pi, uint64 addr, int n)
       break;
     }
     pi->nread++;
+    i++;
   }
   wakeup(&pi->nwrite); //DOC: piperead-wakeup
   release(&pi->lock);

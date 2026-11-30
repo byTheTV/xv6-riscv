@@ -90,6 +90,7 @@ consoleread(int user_dst, uint64 dst, int n)
   uint target;
   int c;
   char cbuf;
+  struct proc *p = myproc();
 
   target = n;
   acquire(&cons.lock);
@@ -103,11 +104,20 @@ consoleread(int user_dst, uint64 dst, int n)
       }
       sleep_prepare(&cons.r);
       release(&cons.lock);
-      sleep();
+      sleep_swappable();
       acquire(&cons.lock);
     }
 
-    c = cons.buf[cons.r++ % INPUT_BUF_SIZE];
+    c = cons.buf[cons.r % INPUT_BUF_SIZE];
+    if (c != C('D') && user_dst && walkaddr(p->pagetable, dst) == 0) {
+      release(&cons.lock);
+      int ready = uvmprepare(p, dst, 1, 1);
+      acquire(&cons.lock);
+      if (ready < 0)
+        break;
+      continue;
+    }
+    cons.r++;
 
     if (c == C('D')) { // end-of-file
       if (n < target) {

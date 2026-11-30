@@ -162,6 +162,10 @@ freeproc(struct proc *p)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;
   p->sz = 0;
+  p->heapbase = 0;
+  p->swap_cursor = 0;
+  p->swap_safe = 0;
+  p->swap_busy = 0;
   p->pid = 0;
   p->name[0] = 0;
   p->chan = 0;
@@ -243,7 +247,7 @@ growproc(int n)
     if (sz + n > TRAPFRAME) {
       return -1;
     }
-    if ((sz = uvmalloc(p->pagetable, sz, sz + n, PTE_W)) == 0) {
+    if ((sz = uvmgrow(p, sz + n)) == 0) {
       return -1;
     }
   } else if (n < 0) {
@@ -267,13 +271,18 @@ kfork(void)
     return -1;
   }
 
-  // Copy user memory from parent to child.
+  // USED keeps the child off the run queue while uvmcopy can sleep.
+  release(&np->lock);
   if (uvmcopy(p->pagetable, np->pagetable, p->sz) < 0) {
+    acquire(&np->lock);
     freeproc(np);
     release(&np->lock);
     return -1;
   }
+  acquire(&np->lock);
   np->sz = p->sz;
+  np->heapbase = p->heapbase;
+  np->swap_cursor = p->heapbase;
 
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
@@ -344,6 +353,8 @@ kexit(int status)
   end_op();
   p->cwd = 0;
 
+  // A zombie only needs its status. Release the swappable heap at exit.
+  p->sz = uvmdealloc(p->pagetable, p->sz, p->heapbase);
   acquire(&wait_lock);
 
   // Give any children to init.
@@ -379,12 +390,23 @@ kwait(uint64 addr)
     // Scan through table looking for exited children.
     havekids = 0;
     for (pp = proc; pp < &proc[NPROC]; pp++) {
+    retry_child:
       if (pp->parent == p) {
         // make sure the child isn't still in exit() or swtch().
         acquire(&pp->lock);
 
         havekids = 1;
         if (pp->state == ZOMBIE) {
+          if (addr != 0 &&
+              (walkaddr(p->pagetable, addr) == 0 ||
+               walkaddr(p->pagetable, addr + sizeof(pp->xstate) - 1) == 0)) {
+            release(&pp->lock);
+            release(&wait_lock);
+            if (uvmprepare(p, addr, sizeof(pp->xstate), 1) < 0)
+              return -1;
+            acquire(&wait_lock);
+            goto retry_child;
+          }
           // Found one.
           pid = pp->pid;
           if (addr != 0 &&
@@ -413,10 +435,14 @@ kwait(uint64 addr)
     // Wait for a child to exit.
     sleep_prepare(p); //DOC: wait-sleep
     release(&wait_lock);
-    sleep();
+    sleep_swappable();
     acquire(&wait_lock);
   }
 }
+
+// A bounded reclaim request keeps user-mode yield points available to a
+// faulting process that found neither a local victim nor a parked peer.
+static uint reclaim_waiters;
 
 // Per-CPU process scheduler.
 // Each CPU calls scheduler() after setting itself up.
@@ -444,7 +470,9 @@ scheduler(void)
     int found = 0;
     for (p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
-      if (p->state == RUNNABLE) {
+      if (p->state == RUNNABLE && !p->swap_busy &&
+          (!p->swap_safe ||
+           !__atomic_load_n(&reclaim_waiters, __ATOMIC_RELAXED))) {
         // Switch to chosen process.  It is the process's job
         // to release its lock and then reacquire it
         // before jumping back to us.
@@ -496,15 +524,78 @@ sched(void)
   mycpu()->intena = intena;
 }
 
-// Give up the CPU for one scheduling round.
-void
-yield(void)
+// Evict from a process parked at a point where it holds no user-page
+// pointers. The scheduler keeps it parked until the disk transfer ends.
+void *
+reclaim_other(struct proc *current)
+{
+  static uint hand;
+  uint first = __atomic_fetch_add(&hand, 1, __ATOMIC_RELAXED) % NPROC;
+  for (uint i = 0; i < NPROC; i++) {
+    struct proc *p = &proc[(first + i) % NPROC];
+    if (p == current)
+      continue;
+    acquire(&p->lock);
+    if (!p->swap_safe || p->swap_busy ||
+        (p->state != RUNNABLE && p->state != SLEEPING)) {
+      release(&p->lock);
+      continue;
+    }
+    p->swap_busy = 1;
+    release(&p->lock);
+
+    void *page = uvmreclaim(p, p->sz, 0, 0);
+
+    acquire(&p->lock);
+    p->swap_busy = 0;
+    release(&p->lock);
+    if (page)
+      return page;
+  }
+  return 0;
+}
+
+void *
+reclaim_after_tick(struct proc *p)
+{
+  if (swap_free_slots() == 0)
+    return 0;
+
+  __atomic_add_fetch(&reclaim_waiters, 1, __ATOMIC_RELAXED);
+  acquire(&tickslock);
+  sleep_prepare(&ticks);
+  release(&tickslock);
+  sleep();
+
+  void *page = reclaim_other(p);
+  __atomic_sub_fetch(&reclaim_waiters, 1, __ATOMIC_RELAXED);
+  return page;
+}
+
+// Give up the CPU for one round. A user-mode interrupt leaves no active
+// user-page references in the kernel and can safely offer its heap to reclaim.
+static void
+yield_permit_reclaim(int swappable)
 {
   struct proc *p = myproc();
   acquire(&p->lock);
+  p->swap_safe = swappable;
   p->state = RUNNABLE;
   sched();
+  p->swap_safe = 0;
   release(&p->lock);
+}
+
+void
+yield_user(void)
+{
+  yield_permit_reclaim(1);
+}
+
+void
+yield(void)
+{
+  yield_permit_reclaim(0);
 }
 
 // A fork child's very first scheduling by scheduler()
@@ -559,17 +650,31 @@ sleep_prepare(void *chan)
 // Put the thread to sleep.  Assumes sleep_prepare() was called before.
 // If the channel registered by sleep_prepare() has been woken up in
 // the meantime, do not go to sleep, and instead return immediately.
-void
-sleep(void)
+static void
+sleep_permit_reclaim(int swappable)
 {
   struct proc *p = myproc();
 
   acquire(&p->lock);
   if (p->chan != 0) {
+    p->swap_safe = swappable;
     p->state = SLEEPING;
     sched();
+    p->swap_safe = 0;
   }
   release(&p->lock);
+}
+
+void
+sleep(void)
+{
+  sleep_permit_reclaim(0);
+}
+
+void
+sleep_swappable(void)
+{
+  sleep_permit_reclaim(1);
 }
 
 // Wake up all processes sleeping on channel chan.

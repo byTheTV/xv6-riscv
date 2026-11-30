@@ -21,6 +21,7 @@ struct run {
 struct {
   struct spinlock lock;
   struct run *freelist;
+  uint nfree;
 } kmem;
 
 void
@@ -59,24 +60,49 @@ kfree(void *pa)
   acquire(&kmem.lock);
   r->next = kmem.freelist;
   kmem.freelist = r;
+  kmem.nfree++;
   release(&kmem.lock);
 }
 
 // Allocate one 4096-byte page of physical memory.
 // Returns a pointer that the kernel can use.
 // Returns 0 if the memory cannot be allocated.
-void *
-kalloc(void)
+static void *
+alloc_above(uint reserve)
 {
-  struct run *r;
+  struct run *r = 0;
 
   acquire(&kmem.lock);
-  r = kmem.freelist;
-  if (r)
+  if (kmem.nfree > reserve) {
+    r = kmem.freelist;
     kmem.freelist = r->next;
+    kmem.nfree--;
+  }
   release(&kmem.lock);
 
   if (r)
     memset((char *)r, 5, PGSIZE); // fill with junk
-  return (void *)r;
+  return r;
+}
+
+void *
+kalloc(void)
+{
+  return alloc_above(0);
+}
+
+// Keep frames available for page tables, process creation, and swap-in.
+void *
+kalloc_user(void)
+{
+  return alloc_above(128);
+}
+
+uint
+kfreepages(void)
+{
+  acquire(&kmem.lock);
+  uint nfree = kmem.nfree;
+  release(&kmem.lock);
+  return nfree;
 }

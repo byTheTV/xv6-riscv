@@ -5,4 +5,12 @@
 #define SWAP_SLOT_SIZE 4096
 #define SWAP_SLOTS     32768
 
+struct swapstats {
+  uint64 pageins;
+  uint64 pageouts;
+  uint64 remote_pageouts;
+  uint used_slots;
+  uint total_slots;
+};
+
 #endif
